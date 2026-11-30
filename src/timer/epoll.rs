@@ -28,6 +28,9 @@ pub struct Timer {
     /// A vector to store listeners
     txs: Arc<Mutex<Vec<Sender<TimerSignal>>>>,
 
+    /// Timer file descriptor, re-armed by `drop_listeners` to wake the thread
+    timer_fd: libc::c_int,
+
     /// Thread handle
     pub handle: Option<JoinHandle<Result<()>>>,
 }
@@ -99,7 +102,11 @@ impl Timer {
             })
         });
 
-        Ok(Self { handle, txs })
+        Ok(Self {
+            handle,
+            txs,
+            timer_fd,
+        })
     }
 
     /// create and set a timer file descriptor
@@ -202,8 +209,26 @@ impl Timer {
 
     /// Clear the listeners (txs) from Timer. This will shutdown the Timer thread
     pub fn drop_listeners(&mut self) -> Result<()> {
-        let txs = Arc::clone(&self.txs);
-        txs.lock()?.clear();
+        let mut txs = self.txs.lock()?;
+        if txs.is_empty() {
+            return Ok(());
+        }
+        txs.clear();
+
+        // Fire the timer now so the thread sees the empty list. Done under the
+        // lock, so the thread cannot have closed timer_fd yet.
+        let mut new_value = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 1,
+            },
+        };
+        let mut old_value = new_value;
+        timerfd_settime(self.timer_fd, 0, &mut new_value, &mut old_value)?;
 
         Ok(())
     }
