@@ -175,7 +175,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "miniz_oxide",
- "object",
+ "object 0.40.0",
  "rustc-demangle",
  "windows-link",
 ]
@@ -1340,6 +1340,15 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "object"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+dependencies = [
  "flate2",
  "memchr",
  "ruzstd",
@@ -1554,7 +1563,7 @@ dependencies = [
  "memmap2",
  "mimalloc",
  "nix",
- "object",
+ "object 0.41.0",
  "once_cell",
  "prost",
  "reqwest",
@@ -1783,15 +1792,15 @@ dependencies = [
 
 [[package]]
 name = "rustfs-mimalloc-profiling"
-version = "0.7.3"
+version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e7e530eb8cacd8d034783f869e4fa7d339fa847d253d6a8e30d76d310a5b8ca"
+checksum = "f0f70ac65bb51c618271ab5a1bc80cefb0226f5c3fa079aefe5e177ba513f94e"
 dependencies = [
  "backtrace",
  "findshlibs",
  "libc",
  "log",
- "object",
+ "object 0.41.0",
  "prost",
 ]
 
