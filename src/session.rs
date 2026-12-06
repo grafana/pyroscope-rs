@@ -136,7 +136,7 @@ impl Session {
         })
     }
 
-    fn push(self, client: &reqwest::blocking::Client) -> Result<()> {
+    fn push(mut self, client: &reqwest::blocking::Client) -> Result<()> {
         log::info!(target: LOG_TAG, "Sending Session: {} - {}", self.from, self.until);
 
         let url = upload_url(&self.config.url)?;
@@ -158,7 +158,7 @@ impl Session {
             ),
         };
 
-        let labels = labels_for_profile(&self.config, profile_type);
+        let labels = labels_for_profile(&mut self.config, profile_type);
         let request = PushRequest {
             series: vec![RawProfileSeries {
                 labels,
@@ -177,7 +177,7 @@ impl Session {
         };
 
         let mut req_builder = client
-            .post(url.as_str())
+            .post(url)
             .header(
                 "User-Agent",
                 format!(
@@ -189,10 +189,7 @@ impl Session {
             .header("Content-Encoding", "gzip");
 
         if let Some(basic_auth) = &self.config.basic_auth {
-            req_builder = req_builder.basic_auth(
-                basic_auth.username.clone(),
-                Some(basic_auth.password.clone()),
-            );
+            req_builder = req_builder.basic_auth(&basic_auth.username, Some(&basic_auth.password));
         }
         if let Some(tenant_id) = &self.config.tenant_id {
             req_builder = req_builder.header("X-Scope-OrgID", tenant_id);
@@ -240,20 +237,16 @@ fn upload_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
-fn labels_for_profile(config: &PyroscopeConfig, profile_type: String) -> Vec<LabelPair> {
+fn labels_for_profile(config: &mut PyroscopeConfig, profile_type: String) -> Vec<LabelPair> {
     let mut labels: Vec<LabelPair> = Vec::with_capacity(6 + config.tags.len());
     labels.push(LabelPair {
         name: LABEL_PROFILE_NAME.to_string(),
         value: profile_type,
     });
-    for (k, v) in &config.tags {
-        if k == LABEL_PROFILE_NAME {
-            continue;
+    for (name, value) in config.tags.drain() {
+        if name != LABEL_PROFILE_NAME {
+            labels.push(LabelPair { name, value });
         }
-        labels.push(LabelPair {
-            name: k.clone(),
-            value: v.clone(),
-        })
     }
     push_label_if_absent(&mut labels, LABEL_SERVICE_NAME, &config.application_name);
     push_label_if_absent(&mut labels, LABEL_SCOPE_NAME, SCOPE_NAME);
