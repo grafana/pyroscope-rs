@@ -1,7 +1,5 @@
 use crate::backend::pprofrs::addr_validate::Pipes;
-use framehop::{
-    CacheNative, MustNotAllocateDuringUnwind, UnwindRegsNative, Unwinder, UnwinderNative,
-};
+use framehop::{CacheNative, MustNotAllocateDuringUnwind, UnwindRegsNative, UnwinderNative};
 use libc::{c_void, ucontext_t};
 use once_cell::sync::Lazy;
 use spin::RwLock;
@@ -83,7 +81,7 @@ fn get_regs_from_context(ucontext: *mut c_void) -> Option<(UnwindRegsNative, u64
 }
 
 struct FramehopUnwinder {
-    unwinder: UnwinderNative<Vec<u8>, MustNotAllocateDuringUnwind>,
+    unwinder: UnwinderNative<Vec<u8>>,
     cache: CacheNative<MustNotAllocateDuringUnwind>,
     pipes: Pipes,
 }
