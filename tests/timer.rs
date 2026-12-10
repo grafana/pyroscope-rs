@@ -27,3 +27,17 @@ fn test_timer() {
         assert!(planned % 10 == 0);
     })
 }
+
+#[test]
+fn test_timer_drop_listeners_wakes_thread() {
+    let mut timer = Timer::initialize(Duration::from_secs(3600)).unwrap();
+    let handle = timer.handle.take().unwrap();
+
+    timer.drop_listeners().unwrap();
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done_tx.send(handle.join().unwrap()).unwrap());
+
+    let joined = done_rx.recv_timeout(Duration::from_secs(5));
+    assert_matches!(joined, Ok(Ok(())));
+}
