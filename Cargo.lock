@@ -1792,9 +1792,9 @@ dependencies = [
 
 [[package]]
 name = "rustfs-mimalloc-profiling"
-version = "0.7.6"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0f70ac65bb51c618271ab5a1bc80cefb0226f5c3fa079aefe5e177ba513f94e"
+checksum = "552afee8c9fc39d804167d32d7284843d0e9cd11ca9347ea93c3189207825839"
 dependencies = [
  "backtrace",
  "findshlibs",
