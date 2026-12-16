@@ -657,9 +657,9 @@ checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustfs-mimalloc-profiling"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0440c5cb979e2649e77baec393f9c0a3668d285a0bf474414ea509af6bcd5010"
+checksum = "552afee8c9fc39d804167d32d7284843d0e9cd11ca9347ea93c3189207825839"
 dependencies = [
  "backtrace",
  "findshlibs",
