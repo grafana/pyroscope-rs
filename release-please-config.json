@@ -7,6 +7,10 @@
       "changelog-path": "CHANGELOG.md",
       "include-v-in-tag": false,
       "include-component-in-tag": true,
+      "extra-files": [
+        {"type": "toml", "path": "e2e/fixtures/rustfs/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='pyroscope')].version"},
+        {"type": "toml", "path": "e2e/fixtures/upstream/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='pyroscope')].version"}
+      ],
       "changelog-sections": [
         {"type": "feat", "section": "Features"},
         {"type": "fix", "section": "Bug Fixes"},
