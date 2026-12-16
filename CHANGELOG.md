@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1](https://github.com/grafana/pyroscope-rs/compare/lib-2.2.0...lib-2.2.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **ci:** refresh e2e fixture lockfiles for pyroscope 2.2.0 ([#641](https://github.com/grafana/pyroscope-rs/issues/641)) ([872c759](https://github.com/grafana/pyroscope-rs/commit/872c759df524f401b6a73a79fb3babd4703c4a69))
+
 ## [2.2.0](https://github.com/grafana/pyroscope-rs/compare/lib-2.1.5...lib-2.2.0) (2026-12-14)
 
 
