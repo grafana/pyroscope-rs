@@ -4,7 +4,7 @@ use crate::{utils::get_time_range, Result};
 use std::{
     sync::{
         mpsc::{channel, Receiver, Sender},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -25,6 +25,9 @@ pub struct Timer {
     /// A vector to store listeners (mpsc::Sender)
     txs: Arc<Mutex<Vec<Sender<TimerSignal>>>>,
 
+    /// Notified by `drop_listeners` to cut the thread's sleep short
+    wake: Arc<Condvar>,
+
     /// Thread handle
     pub handle: Option<JoinHandle<Result<()>>>,
 }
@@ -44,16 +47,19 @@ impl Timer {
         let (tx, _rx): (Sender<TimerSignal>, Receiver<TimerSignal>) = channel();
         txs.lock()?.push(tx);
 
+        let wake = Arc::new(Condvar::new());
+
         // Spawn a Thread
         let handle = Some({
             let txs = txs.clone();
+            let wake = wake.clone();
 
             thread::spawn(move || {
                 // Get remaining time until the next interval boundary
                 let rem = get_time_range(0, cycle)?.rem;
 
                 // Sleep for rem seconds
-                thread::sleep(Duration::from_secs(rem));
+                Timer::sleep(&txs, &wake, Duration::from_secs(rem))?;
 
                 loop {
                     // Exit thread if there are no listeners
@@ -88,12 +94,12 @@ impl Timer {
                     });
 
                     // Sleep for 10s
-                    thread::sleep(cycle);
+                    Timer::sleep(&txs, &wake, cycle)?;
                 }
             })
         });
 
-        Ok(Self { handle, txs })
+        Ok(Self { txs, wake, handle })
     }
 
     /// Attach an mpsc::Sender to Timer
@@ -110,8 +116,19 @@ impl Timer {
 
     /// Clear the listeners (txs) from Timer. This will shutdown the Timer thread
     pub fn drop_listeners(&mut self) -> Result<()> {
-        let txs = Arc::clone(&self.txs);
-        txs.lock()?.clear();
+        self.txs.lock()?.clear();
+        self.wake.notify_all();
+
+        Ok(())
+    }
+
+    /// Sleep for `duration`, or until all listeners are dropped
+    fn sleep(
+        txs: &Mutex<Vec<Sender<TimerSignal>>>,
+        wake: &Condvar,
+        duration: Duration,
+    ) -> Result<()> {
+        let _guard = wake.wait_timeout_while(txs.lock()?, duration, |txs| !txs.is_empty())?;
 
         Ok(())
     }
