@@ -4,7 +4,7 @@ use prost::Message;
 use pyroscope::{
     backend::{ReportBatch, ReportData, Tag},
     encode::gen::google::Profile,
-    pyroscope::PyroscopeConfig,
+    pyroscope::{OtelLabelStyle, PyroscopeConfig},
     session::{Session, SessionManager, SessionSignal},
 };
 
@@ -153,4 +153,94 @@ fn structured_upload_preserves_transform_counts_tags_and_metadata() {
             .all(|f| p.string_table[f.filename as usize] == "src/workload.rs"));
         assert!(p.location.iter().all(|l| l.line[0].line >= 42));
     }
+}
+
+const DOTTED_OTEL_LABELS: [&str; 3] = [
+    "otel.scope.name",
+    "otel.scope.version",
+    "process.runtime.name",
+];
+const UNDERSCORED_OTEL_LABELS: [&str; 3] = [
+    "otel_scope_name",
+    "otel_scope_version",
+    "process_runtime_name",
+];
+
+fn upload_labels(
+    style: Option<OtelLabelStyle>,
+    tags: Vec<(&str, &str)>,
+) -> HashMap<String, String> {
+    let receiver = push_receiver::PushReceiver::start();
+    let mut config =
+        PyroscopeConfig::new(&receiver.url, "label-test", 100, "test-rs", "1").tags(tags);
+    if let Some(style) = style {
+        config = config.otel_label_style(style);
+    }
+    let captured = upload(
+        receiver,
+        config,
+        ReportBatch {
+            profile_type: "process_cpu".into(),
+            data: ReportData::Reports(profile_fixture::structured_reports(1)),
+        },
+    );
+    captured.request.series[0]
+        .labels
+        .iter()
+        .map(|l| (l.name.clone(), l.value.clone()))
+        .collect()
+}
+
+fn is_prometheus_label_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+#[test]
+fn default_otel_labels_are_dotted() {
+    let labels = upload_labels(None, vec![]);
+    for name in DOTTED_OTEL_LABELS {
+        assert!(labels.contains_key(name), "missing {name} in {labels:?}");
+    }
+    for name in UNDERSCORED_OTEL_LABELS {
+        assert!(
+            !labels.contains_key(name),
+            "unexpected {name} in {labels:?}"
+        );
+    }
+    assert_eq!(labels["otel.scope.name"], "com.grafana.pyroscope/rust");
+    assert_eq!(labels["otel.scope.version"], "1");
+    assert_eq!(labels["process.runtime.name"], "rust");
+}
+
+#[test]
+fn underscored_otel_labels_match_prometheus_grammar() {
+    let labels = upload_labels(Some(OtelLabelStyle::Underscored), vec![("env", "test")]);
+    for name in UNDERSCORED_OTEL_LABELS {
+        assert!(labels.contains_key(name), "missing {name} in {labels:?}");
+    }
+    for name in DOTTED_OTEL_LABELS {
+        assert!(
+            !labels.contains_key(name),
+            "unexpected {name} in {labels:?}"
+        );
+    }
+    assert_eq!(labels["otel_scope_name"], "com.grafana.pyroscope/rust");
+    assert_eq!(labels["otel_scope_version"], "1");
+    assert_eq!(labels["process_runtime_name"], "rust");
+    assert_eq!(labels["service_name"], "label-test");
+    assert_eq!(labels["env"], "test");
+    for name in labels.keys() {
+        assert!(is_prometheus_label_name(name), "invalid label name {name}");
+    }
+}
+
+#[test]
+fn user_tags_override_underscored_otel_labels() {
+    let labels = upload_labels(
+        Some(OtelLabelStyle::Underscored),
+        vec![("otel_scope_name", "custom")],
+    );
+    assert_eq!(labels["otel_scope_name"], "custom");
 }

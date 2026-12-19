@@ -51,12 +51,30 @@ pub struct PyroscopeConfig {
     pub tenant_id: Option<String>,
     pub http_headers: HashMap<String, String>,
     pub upload_interval: Duration,
+    pub otel_label_style: OtelLabelStyle,
 }
 
 #[derive(Clone, Debug)]
 pub struct BasicAuth {
     pub username: String,
     pub password: String,
+}
+
+/// How the SDK names the metadata labels it attaches to every profile
+/// (`otel.scope.name`, `otel.scope.version`, `process.runtime.name` and
+/// `process.runtime.version`).
+///
+/// Some Pyroscope servers validate label names against the Prometheus grammar
+/// `[a-zA-Z_][a-zA-Z0-9_]*` and reject the whole upload when a name contains a
+/// dot. Use [`OtelLabelStyle::Underscored`] with those servers.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OtelLabelStyle {
+    /// OpenTelemetry semantic-convention names with dots, e.g. `otel.scope.name`.
+    #[default]
+    Dotted,
+    /// Prometheus-compatible names with underscores, e.g. `otel_scope_name`.
+    Underscored,
 }
 
 impl Default for PyroscopeConfig {
@@ -73,6 +91,7 @@ impl Default for PyroscopeConfig {
             tenant_id: None,
             http_headers: HashMap::new(),
             upload_interval: Duration::from_secs(10),
+            otel_label_style: OtelLabelStyle::default(),
         }
     }
 }
@@ -104,6 +123,7 @@ impl PyroscopeConfig {
             tenant_id: None,
             http_headers: HashMap::new(),
             upload_interval: Duration::from_secs(10),
+            otel_label_style: OtelLabelStyle::default(),
         }
     }
 
@@ -170,6 +190,21 @@ impl PyroscopeConfig {
     pub fn upload_interval(self, upload_interval: Duration) -> Self {
         Self {
             upload_interval,
+            ..self
+        }
+    }
+
+    /// Set the naming style for the OpenTelemetry metadata labels.
+    ///
+    /// # Example
+    /// ```
+    /// use pyroscope::pyroscope::{OtelLabelStyle, PyroscopeConfig};
+    /// let config = PyroscopeConfig::new("http://localhost:8080", "my-app", 100, "pyroscope-rs", "0.1.0")
+    ///    .otel_label_style(OtelLabelStyle::Underscored);
+    /// ```
+    pub fn otel_label_style(self, otel_label_style: OtelLabelStyle) -> Self {
+        Self {
+            otel_label_style,
             ..self
         }
     }
@@ -341,6 +376,33 @@ impl PyroscopeAgentBuilder {
     pub fn upload_interval(self, upload_interval: Duration) -> Self {
         Self {
             config: self.config.upload_interval(upload_interval),
+            ..self
+        }
+    }
+
+    /// Set the naming style for the OpenTelemetry metadata labels.
+    ///
+    /// # Example
+    /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use pyroscope::pyroscope::{OtelLabelStyle, PyroscopeAgentBuilder};
+    /// use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
+    ///
+    /// let agent = PyroscopeAgentBuilder::new(
+    ///     "http://localhost:8080", "my-app", 100, "pyroscope-rs", "0.1.0",
+    ///     pprof_backend(PprofConfig::default(), BackendConfig::default()),
+    /// )
+    /// .otel_label_style(OtelLabelStyle::Underscored)
+    /// .build()?;
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
+    /// ```
+    pub fn otel_label_style(self, otel_label_style: OtelLabelStyle) -> Self {
+        Self {
+            config: self.config.otel_label_style(otel_label_style),
             ..self
         }
     }
