@@ -9,7 +9,7 @@ use crate::encode::gen::types::LabelPair;
 use crate::utils::rustc_version;
 use crate::{
     backend::{ReportBatch, ReportData},
-    pyroscope::PyroscopeConfig,
+    pyroscope::{OtelLabelStyle, PyroscopeConfig},
     utils::get_time_range,
     Result,
 };
@@ -20,10 +20,14 @@ use uuid::Uuid;
 mod encoding;
 
 const LOG_TAG: &str = "Pyroscope::Session";
-const LABEL_SCOPE_NAME: &str = "otel.scope.name";
-const LABEL_SCOPE_VERSION: &str = "otel.scope.version";
-const LABEL_PROCESS_RUNTIME_NAME: &str = "process.runtime.name";
-const LABEL_PROCESS_RUNTIME_VERSION: &str = "process.runtime.version";
+const LABEL_SCOPE_NAME_DOTTED: &str = "otel.scope.name";
+const LABEL_SCOPE_VERSION_DOTTED: &str = "otel.scope.version";
+const LABEL_PROCESS_RUNTIME_NAME_DOTTED: &str = "process.runtime.name";
+const LABEL_PROCESS_RUNTIME_VERSION_DOTTED: &str = "process.runtime.version";
+const LABEL_SCOPE_NAME_UNDERSCORED: &str = "otel_scope_name";
+const LABEL_SCOPE_VERSION_UNDERSCORED: &str = "otel_scope_version";
+const LABEL_PROCESS_RUNTIME_NAME_UNDERSCORED: &str = "process_runtime_name";
+const LABEL_PROCESS_RUNTIME_VERSION_UNDERSCORED: &str = "process_runtime_version";
 const LABEL_SERVICE_NAME: &str = "service_name";
 const LABEL_PROFILE_NAME: &str = "__name__";
 const SCOPE_NAME: &str = "com.grafana.pyroscope/rust";
@@ -235,12 +239,27 @@ fn labels_for_profile(config: &PyroscopeConfig, profile_type: String) -> Vec<Lab
             value: v.clone(),
         })
     }
+
+    let (scope_name, scope_version, runtime_name, runtime_version) = match config.otel_label_style {
+        OtelLabelStyle::Dotted => (
+            LABEL_SCOPE_NAME_DOTTED,
+            LABEL_SCOPE_VERSION_DOTTED,
+            LABEL_PROCESS_RUNTIME_NAME_DOTTED,
+            LABEL_PROCESS_RUNTIME_VERSION_DOTTED,
+        ),
+        OtelLabelStyle::Underscored => (
+            LABEL_SCOPE_NAME_UNDERSCORED,
+            LABEL_SCOPE_VERSION_UNDERSCORED,
+            LABEL_PROCESS_RUNTIME_NAME_UNDERSCORED,
+            LABEL_PROCESS_RUNTIME_VERSION_UNDERSCORED,
+        ),
+    };
     push_label_if_absent(&mut labels, LABEL_SERVICE_NAME, &config.application_name);
-    push_label_if_absent(&mut labels, LABEL_SCOPE_NAME, SCOPE_NAME);
-    push_label_if_absent(&mut labels, LABEL_SCOPE_VERSION, &config.spy_version);
-    push_label_if_absent(&mut labels, LABEL_PROCESS_RUNTIME_NAME, "rust");
+    push_label_if_absent(&mut labels, scope_name, SCOPE_NAME);
+    push_label_if_absent(&mut labels, scope_version, &config.spy_version);
+    push_label_if_absent(&mut labels, runtime_name, "rust");
     if let Some(rustc_version) = rustc_version() {
-        push_label_if_absent(&mut labels, LABEL_PROCESS_RUNTIME_VERSION, rustc_version);
+        push_label_if_absent(&mut labels, runtime_version, rustc_version);
     }
 
     labels
