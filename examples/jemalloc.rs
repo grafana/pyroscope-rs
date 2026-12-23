@@ -10,7 +10,7 @@
 //! ```toml
 //! [dependencies]
 //! pyroscope = { version = "2.0.0", features = ["backend-jemalloc"] }
-//! tikv-jemallocator = { version = "0.6", features = ["profiling"] }
+//! tikv-jemallocator = { version = "0.8", features = ["profiling"] }
 //! ```
 //!
 //! # Running
