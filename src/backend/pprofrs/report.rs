@@ -51,7 +51,7 @@ impl<'a> ReportBuilder<'a> {
                 Err(Error::Creating)
             }
             Ok(profiler) => {
-                profiler.data.try_iter()?.for_each(|entry| {
+                profiler.data.for_each(|entry| {
                     let count = entry.count;
                     if count > 0 {
                         let mut key = Frames::from(entry.item.clone());
@@ -73,7 +73,7 @@ impl<'a> ReportBuilder<'a> {
                             }
                         }
                     }
-                });
+                })?;
 
                 if clear {
                     profiler.clear()?;

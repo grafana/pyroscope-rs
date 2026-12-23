@@ -530,18 +530,20 @@ pub mod tests {
         assert_eq!(ALLOC.alloc_count(), 0);
         assert!(!profiler.running);
         assert_eq!(profiler.sample_counter, 0);
-        assert_eq!(profiler.data.try_iter().unwrap().count(), 0);
+        profiler
+            .data
+            .for_each(|sample| panic!("stale sample: {sample:?}"))
+            .unwrap();
 
         profiler.start().unwrap();
         profiler.sample(SmallVec::new(), b"new", 2, SystemTime::now());
         assert_eq!(profiler.sample_counter, 1);
-        {
-            let mut samples = profiler.data.try_iter().unwrap();
-            let sample = samples.next().unwrap();
-            assert_eq!(sample.item.thread_id, 2);
-            assert_eq!(sample.count, 1);
-            assert!(samples.next().is_none());
-        }
+        let mut samples = Vec::new();
+        profiler
+            .data
+            .for_each(|sample| samples.push((sample.item.thread_id, sample.count)))
+            .unwrap();
+        assert_eq!(samples, [(2, 1)]);
         profiler.stop().unwrap();
     }
 

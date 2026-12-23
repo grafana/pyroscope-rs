@@ -2,13 +2,16 @@
 
 use std::fmt::{self, Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
+use std::io::{self, Read, Write};
+use std::mem::size_of;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use smallvec::SmallVec;
 use symbolic_demangle::demangle;
 
-use crate::backend::pprofrs::backtrace::{Frame, Trace, TraceImpl};
+use crate::backend::pprofrs::backtrace::{framehop_unwinder, Frame, Trace, TraceImpl};
+use crate::backend::pprofrs::collector::{read_array, Spill};
 use crate::backend::pprofrs::{MAX_DEPTH, MAX_THREAD_NAME};
 
 // #[cfg(not(feature = "perfmaps"))]
@@ -85,6 +88,73 @@ impl Hash for UnresolvedFrames {
             .iter()
             .for_each(|frame| frame.symbol_address().hash(state));
         self.thread_id.hash(state);
+    }
+}
+
+impl Spill for UnresolvedFrames {
+    const MAX_ENCODED_LEN: usize = size_of::<usize>() * (1 + MAX_DEPTH)
+        + MAX_THREAD_NAME
+        + size_of::<usize>()
+        + size_of::<u64>()
+        + size_of::<u8>()
+        + size_of::<u64>()
+        + size_of::<u32>();
+
+    fn encode(&self, out: &mut impl Write) -> io::Result<()> {
+        let Self {
+            frames,
+            thread_name,
+            thread_name_length,
+            thread_id,
+            sample_timestamp,
+        } = self;
+
+        out.write_all(&frames.len().to_ne_bytes())?;
+        for framehop_unwinder::Frame { ip } in frames {
+            out.write_all(&ip.to_ne_bytes())?;
+        }
+        out.write_all(thread_name)?;
+        out.write_all(&thread_name_length.to_ne_bytes())?;
+        out.write_all(&thread_id.to_ne_bytes())?;
+
+        let (before_epoch, offset) = match sample_timestamp.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(offset) => (false, offset),
+            Err(err) => (true, err.duration()),
+        };
+        out.write_all(&[before_epoch as u8])?;
+        out.write_all(&offset.as_secs().to_ne_bytes())?;
+        out.write_all(&offset.subsec_nanos().to_ne_bytes())
+    }
+
+    fn decode(input: &mut impl Read) -> io::Result<Self> {
+        let depth = usize::from_ne_bytes(read_array(input)?);
+        let mut frames = SmallVec::new();
+        for _ in 0..depth {
+            frames.push(framehop_unwinder::Frame {
+                ip: usize::from_ne_bytes(read_array(input)?),
+            });
+        }
+        let thread_name = read_array(input)?;
+        let thread_name_length = usize::from_ne_bytes(read_array(input)?);
+        let thread_id = u64::from_ne_bytes(read_array(input)?);
+
+        let [before_epoch] = read_array(input)?;
+        let secs = u64::from_ne_bytes(read_array(input)?);
+        let nanos = u32::from_ne_bytes(read_array(input)?);
+        let offset = Duration::new(secs, nanos);
+        let sample_timestamp = if before_epoch != 0 {
+            SystemTime::UNIX_EPOCH - offset
+        } else {
+            SystemTime::UNIX_EPOCH + offset
+        };
+
+        Ok(Self {
+            frames,
+            thread_name,
+            thread_name_length,
+            thread_id,
+            sample_timestamp,
+        })
     }
 }
 

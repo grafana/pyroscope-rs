@@ -4,16 +4,32 @@ use std::collections::hash_map::DefaultHasher;
 use std::convert::TryInto;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::marker::PhantomData;
 
-use crate::backend::pprofrs::frames::UnresolvedFrames;
-
-use aligned_vec::AVec;
 use tempfile::NamedTempFile;
 
 pub const BUCKETS: usize = 1 << 12;
 pub const BUCKETS_ASSOCIATIVITY: usize = 4;
-pub const BUFFER_LENGTH: usize = (1 << 18) / std::mem::size_of::<Entry<UnresolvedFrames>>();
+pub const BUFFER_SIZE: usize = 1 << 18;
+
+/// A value that can be spilled to the overflow file and read back.
+///
+/// `encode` runs in the signal handler, so it must be async-signal-safe.
+pub trait Spill: Sized {
+    /// Upper bound on the number of bytes `encode` writes. Exceeding it makes
+    /// the spill buffer reallocate, which is not async-signal-safe.
+    const MAX_ENCODED_LEN: usize;
+
+    fn encode(&self, out: &mut impl Write) -> io::Result<()>;
+    fn decode(input: &mut impl Read) -> io::Result<Self>;
+}
+
+pub fn read_array<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    input.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
 
 #[derive(Debug)]
 pub struct Entry<T> {
@@ -27,6 +43,22 @@ impl<T: Default> Default for Entry<T> {
             item: Default::default(),
             count: 0,
         }
+    }
+}
+
+impl<T: Spill> Spill for Entry<T> {
+    const MAX_ENCODED_LEN: usize = T::MAX_ENCODED_LEN + std::mem::size_of::<isize>();
+
+    fn encode(&self, out: &mut impl Write) -> io::Result<()> {
+        self.item.encode(out)?;
+        out.write_all(&self.count.to_ne_bytes())
+    }
+
+    fn decode(input: &mut impl Read) -> io::Result<Self> {
+        Ok(Entry {
+            item: T::decode(input)?,
+            count: isize::from_ne_bytes(read_array(input)?),
+        })
     }
 }
 
@@ -149,109 +181,59 @@ impl<T: Hash + Eq> HashCounter<T> {
     }
 }
 
-pub struct TempFdArray<T: 'static> {
+pub struct TempFdArray<T> {
     file: NamedTempFile,
-    buffer: Box<[T; BUFFER_LENGTH]>,
-    buffer_index: usize,
-    flush_n: usize,
+    buffer: Vec<u8>,
+    flushed_len: u64,
+    _item: PhantomData<T>,
 }
 
-impl<T: Default + Debug> TempFdArray<T> {
-    fn new() -> std::io::Result<TempFdArray<T>> {
-        let file = NamedTempFile::new()?;
-
-        let mut v: Vec<T> = Vec::with_capacity(BUFFER_LENGTH);
-        v.resize_with(BUFFER_LENGTH, Default::default);
-        let buffer = v.into_boxed_slice().try_into().unwrap();
-
+impl<T: Spill> TempFdArray<T> {
+    fn new() -> io::Result<TempFdArray<T>> {
         Ok(Self {
-            file,
-            buffer,
-            buffer_index: 0,
-            flush_n: 0,
+            file: NamedTempFile::new()?,
+            buffer: Vec::with_capacity(BUFFER_SIZE),
+            flushed_len: 0,
+            _item: PhantomData,
         })
     }
-}
 
-impl<T> TempFdArray<T> {
-    fn clear(&mut self) -> std::io::Result<()> {
-        self.buffer_index = 0;
-        self.flush_n = 0;
+    fn clear(&mut self) -> io::Result<()> {
+        self.buffer.clear();
+        self.flushed_len = 0;
         self.file.as_file().set_len(0)?;
         self.file.seek(SeekFrom::Start(0))?;
         Ok(())
     }
 
-    fn flush_buffer(&mut self) -> std::io::Result<()> {
-        self.buffer_index = 0;
-        let buf = unsafe {
-            std::slice::from_raw_parts(
-                self.buffer.as_ptr() as *const u8,
-                BUFFER_LENGTH * std::mem::size_of::<T>(),
-            )
-        };
-        self.flush_n += 1;
-        self.file.write_all(buf)?;
-
-        Ok(())
+    fn flush_buffer(&mut self) -> io::Result<()> {
+        // Counted before writing so that a failed write is reported by `for_each`.
+        self.flushed_len += self.buffer.len() as u64;
+        let result = self.file.write_all(&self.buffer);
+        self.buffer.clear();
+        result
     }
 
-    fn push(&mut self, entry: T) -> std::io::Result<()> {
-        if self.buffer_index >= BUFFER_LENGTH {
+    fn push(&mut self, entry: T) -> io::Result<()> {
+        if self.buffer.len() + T::MAX_ENCODED_LEN > BUFFER_SIZE {
             self.flush_buffer()?;
         }
 
-        self.buffer[self.buffer_index] = entry;
-        self.buffer_index += 1;
+        entry.encode(&mut self.buffer)
+    }
+
+    fn for_each(&self, mut f: impl FnMut(&T)) -> io::Result<()> {
+        let mut buffered = self.buffer.as_slice();
+        while !buffered.is_empty() {
+            f(&T::decode(&mut buffered)?);
+        }
+
+        let mut flushed = BufReader::new(self.file.reopen()?).take(self.flushed_len);
+        while flushed.limit() > 0 {
+            f(&T::decode(&mut flushed)?);
+        }
 
         Ok(())
-    }
-
-    fn try_iter(&self) -> std::io::Result<impl Iterator<Item = &T>> {
-        let size = BUFFER_LENGTH * self.flush_n * std::mem::size_of::<T>();
-
-        let mut file_vec = AVec::with_capacity(std::mem::align_of::<T>(), size);
-        let mut file = self.file.reopen()?;
-
-        unsafe {
-            // it's safe as the capacity is initialized to `size`, and it'll be filled with `size` bytes
-            file_vec.set_len(size);
-        }
-        file.read_exact(&mut file_vec[0..size])?;
-        file.seek(SeekFrom::End(0))?;
-
-        Ok(TempFdArrayIterator {
-            buffer: &self.buffer[0..self.buffer_index],
-            file_vec,
-            index: 0,
-        })
-    }
-}
-
-pub struct TempFdArrayIterator<'a, T> {
-    pub buffer: &'a [T],
-    pub file_vec: AVec<u8>,
-    pub index: usize,
-}
-
-impl<'a, T> Iterator for TempFdArrayIterator<'a, T> {
-    type Item = &'a T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.index < self.buffer.len() {
-            self.index += 1;
-            Some(&self.buffer[self.index - 1])
-        } else {
-            let length = self.file_vec.len() / std::mem::size_of::<T>();
-            let ts =
-                unsafe { std::slice::from_raw_parts(self.file_vec.as_ptr() as *const T, length) };
-            if self.index - self.buffer.len() < ts.len() {
-                self.index += 1;
-                Some(&ts[self.index - self.buffer.len() - 1])
-            } else {
-                None
-            }
-        }
     }
 }
 
@@ -260,8 +242,8 @@ pub struct Collector<T: Hash + Eq + 'static> {
     temp_array: TempFdArray<Entry<T>>,
 }
 
-impl<T: Hash + Eq + Default + Debug + 'static> Collector<T> {
-    pub fn new() -> std::io::Result<Self> {
+impl<T: Hash + Eq + Default + Debug + Spill + 'static> Collector<T> {
+    pub fn new() -> io::Result<Self> {
         Ok(Self {
             map: HashCounter::<T>::default(),
             temp_array: TempFdArray::<Entry<T>>::new()?,
@@ -269,14 +251,14 @@ impl<T: Hash + Eq + Default + Debug + 'static> Collector<T> {
     }
 }
 
-impl<T: Hash + Eq + 'static> Collector<T> {
-    pub fn clear(&mut self) -> std::io::Result<()> {
+impl<T: Hash + Eq + Spill + 'static> Collector<T> {
+    pub fn clear(&mut self) -> io::Result<()> {
         self.map.clear();
         self.temp_array.clear()?;
         Ok(())
     }
 
-    pub fn add(&mut self, key: T, count: isize) -> std::io::Result<()> {
+    pub fn add(&mut self, key: T, count: isize) -> io::Result<()> {
         if let Some(evict) = self.map.add(key, count) {
             self.temp_array.push(evict)?;
         }
@@ -284,13 +266,14 @@ impl<T: Hash + Eq + 'static> Collector<T> {
         Ok(())
     }
 
-    pub fn try_iter(&self) -> std::io::Result<impl Iterator<Item = &Entry<T>>> {
-        Ok(self.map.iter().chain(self.temp_array.try_iter()?))
+    pub fn for_each(&self, mut f: impl FnMut(&Entry<T>)) -> io::Result<()> {
+        self.map.iter().for_each(&mut f);
+        self.temp_array.for_each(f)
     }
 
     #[cfg(test)]
-    pub fn flushed_to_disk(&self) -> usize {
-        self.temp_array.flush_n
+    pub fn flushed_to_disk(&self) -> u64 {
+        self.temp_array.flushed_len
     }
 }
 
@@ -312,7 +295,29 @@ mod test_utils {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::pprofrs::backtrace::framehop_unwinder::Frame;
+    use crate::backend::pprofrs::frames::UnresolvedFrames;
+    use crate::backend::pprofrs::{MAX_DEPTH, MAX_THREAD_NAME};
     use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    macro_rules! impl_spill_for_int {
+        ($($t:ty),*) => {$(
+            impl Spill for $t {
+                const MAX_ENCODED_LEN: usize = std::mem::size_of::<$t>();
+
+                fn encode(&self, out: &mut impl Write) -> io::Result<()> {
+                    out.write_all(&self.to_ne_bytes())
+                }
+
+                fn decode(input: &mut impl Read) -> io::Result<Self> {
+                    Ok(<$t>::from_ne_bytes(read_array(input)?))
+                }
+            }
+        )*};
+    }
+
+    impl_spill_for_int!(u16, i32, u32, u64, usize);
 
     #[test]
     fn stack_hash_counter() {
@@ -376,9 +381,9 @@ mod tests {
             }
         }
 
-        collector.try_iter().unwrap().for_each(|entry| {
-            test_utils::add_map(&mut real_map, entry);
-        });
+        collector
+            .for_each(|entry| test_utils::add_map(&mut real_map, entry))
+            .unwrap();
 
         for item in 0..(1 << 12) * 4 {
             let count = (item % 4) as isize;
@@ -399,6 +404,26 @@ mod tests {
         b: u32,
         c: u64,
         d: u64,
+    }
+
+    impl Spill for AlignTest {
+        const MAX_ENCODED_LEN: usize = 2 + 4 + 8 + 8;
+
+        fn encode(&self, out: &mut impl Write) -> io::Result<()> {
+            self.a.encode(out)?;
+            self.b.encode(out)?;
+            self.c.encode(out)?;
+            self.d.encode(out)
+        }
+
+        fn decode(input: &mut impl Read) -> io::Result<Self> {
+            Ok(AlignTest {
+                a: Spill::decode(input)?,
+                b: Spill::decode(input)?,
+                c: Spill::decode(input)?,
+                d: Spill::decode(input)?,
+            })
+        }
     }
 
     // collector_align_test uses a bigger item to test the alignment of the collector
@@ -423,9 +448,9 @@ mod tests {
             }
         }
 
-        collector.try_iter().unwrap().for_each(|entry| {
-            test_utils::add_map(&mut real_map, entry);
-        });
+        collector
+            .for_each(|entry| test_utils::add_map(&mut real_map, entry))
+            .unwrap();
 
         for item in 0..(1 << 12) * 4 {
             let count = (item % 4) as isize;
@@ -446,26 +471,13 @@ mod tests {
         }
     }
 
-    #[cfg(test)]
-    fn assert_entries<'a, T: Ord + Copy + Debug + 'a>(
-        iter: std::io::Result<impl Iterator<Item = &'a Entry<T>>>,
+    fn assert_entries<T: Ord + Copy + Debug>(
+        for_each: impl FnOnce(&mut dyn FnMut(&Entry<T>)) -> io::Result<()>,
         expected: Vec<Entry<T>>,
     ) {
-        #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-        struct EntryCmp<T> {
-            item: T,
-            count: isize,
-        }
-
-        let to_cmp = |e: &Entry<T>| EntryCmp {
-            item: e.item,
-            count: e.count,
-        };
-
-        assert!(iter.is_ok(), "iterator error: {:?}", iter.err());
-        let Ok(iter) = iter else { return };
-        let mut actual: Vec<EntryCmp<T>> = iter.map(to_cmp).collect();
-        let mut expected: Vec<EntryCmp<T>> = expected.iter().map(to_cmp).collect();
+        let mut actual: Vec<(T, isize)> = Vec::new();
+        for_each(&mut |e| actual.push((e.item, e.count))).unwrap();
+        let mut expected: Vec<(T, isize)> = expected.iter().map(|e| (e.item, e.count)).collect();
         actual.sort();
         expected.sort();
         assert_eq!(actual, expected);
@@ -478,7 +490,10 @@ mod tests {
         counter.add(2, 3);
 
         assert_entries(
-            Ok(counter.iter()),
+            |f| {
+                counter.iter().for_each(f);
+                Ok(())
+            },
             vec![
                 Entry {
                     item: 1usize,
@@ -490,11 +505,20 @@ mod tests {
 
         counter.clear();
 
-        assert_entries(Ok(counter.iter()), vec![]);
+        assert_entries(
+            |f| {
+                counter.iter().for_each(f);
+                Ok(())
+            },
+            vec![],
+        );
 
         counter.add(42, 7);
         assert_entries(
-            Ok(counter.iter()),
+            |f| {
+                counter.iter().for_each(f);
+                Ok(())
+            },
             vec![Entry {
                 item: 42usize,
                 count: 7,
@@ -506,28 +530,29 @@ mod tests {
     fn temp_fd_array_clear() {
         let mut arr = TempFdArray::<Entry<usize>>::new().unwrap();
         let mut expected: Vec<Entry<usize>> = Vec::new();
+        let buffer_length = BUFFER_SIZE / Entry::<usize>::MAX_ENCODED_LEN;
 
-        for i in 0..=(BUFFER_LENGTH + 10) {
+        for i in 0..=(buffer_length + 10) {
             arr.push(Entry { item: i, count: 1 }).unwrap();
             expected.push(Entry { item: i, count: 1 });
         }
-        assert!(arr.flush_n > 0);
+        assert!(arr.flushed_len > 0);
 
-        assert_entries(arr.try_iter(), expected);
+        assert_entries(|f| arr.for_each(f), expected);
 
         arr.clear().unwrap();
 
-        assert_eq!(arr.buffer_index, 0);
-        assert_eq!(arr.flush_n, 0);
-        assert_entries(arr.try_iter(), vec![]);
+        assert_eq!(arr.buffer.len(), 0);
+        assert_eq!(arr.flushed_len, 0);
+        assert_entries(|f| arr.for_each(f), vec![]);
 
         let mut expected_reuse: Vec<Entry<usize>> = Vec::new();
-        for i in 0..=(BUFFER_LENGTH + 10) {
+        for i in 0..=(buffer_length + 10) {
             arr.push(Entry { item: i, count: 2 }).unwrap();
             expected_reuse.push(Entry { item: i, count: 2 });
         }
-        assert!(arr.flush_n > 0);
-        assert_entries(arr.try_iter(), expected_reuse);
+        assert!(arr.flushed_len > 0);
+        assert_entries(|f| arr.for_each(f), expected_reuse);
     }
 
     #[test]
@@ -542,17 +567,88 @@ mod tests {
         }
 
         assert!(collector.flushed_to_disk() > 0);
-        assert_entries(collector.try_iter(), expected_before);
+        assert_entries(|f| collector.for_each(f), expected_before);
 
         collector.clear().unwrap();
 
-        assert_entries(collector.try_iter(), vec![]);
+        assert_entries(|f| collector.for_each(f), vec![]);
 
         let mut expected_reuse: Vec<Entry<usize>> = Vec::new();
         for item in 0..10 {
             collector.add(item, 2).unwrap();
             expected_reuse.push(Entry { item, count: 2 });
         }
-        assert_entries(collector.try_iter(), expected_reuse);
+        assert_entries(|f| collector.for_each(f), expected_reuse);
+    }
+
+    #[test]
+    fn unresolved_frames_survive_spill() {
+        let sample = |i: usize| {
+            let depth = i % (MAX_DEPTH + 1);
+            let offset = Duration::new(i as u64, 239);
+            UnresolvedFrames::new(
+                (0..depth).map(|ip| Frame { ip: i + ip }).collect(),
+                &[b't'; MAX_THREAD_NAME][..i % (MAX_THREAD_NAME + 1)],
+                i as u64,
+                if i % 2 == 0 {
+                    SystemTime::UNIX_EPOCH + offset
+                } else {
+                    SystemTime::UNIX_EPOCH - offset
+                },
+            )
+        };
+        let fields = |frames: &UnresolvedFrames| {
+            (
+                frames.thread_id,
+                frames.frames.iter().map(|f| f.ip).collect::<Vec<_>>(),
+                frames.thread_name[..frames.thread_name_length].to_vec(),
+                frames.sample_timestamp,
+            )
+        };
+
+        let mut arr = TempFdArray::<Entry<UnresolvedFrames>>::new().unwrap();
+        let capacity = arr.buffer.capacity();
+        let mut expected = Vec::new();
+        while arr.flushed_len == 0 || arr.buffer.len() < BUFFER_SIZE / 2 {
+            let i = expected.len();
+            expected.push((fields(&sample(i)), i as isize));
+            arr.push(Entry {
+                item: sample(i),
+                count: i as isize,
+            })
+            .unwrap();
+        }
+        assert_eq!(arr.buffer.capacity(), capacity);
+
+        let mut actual = Vec::new();
+        arr.for_each(|e| actual.push((fields(&e.item), e.count)))
+            .unwrap();
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn unresolved_frames_encoded_len_is_bounded() {
+        let frames = UnresolvedFrames::new(
+            (0..MAX_DEPTH).map(|ip| Frame { ip }).collect(),
+            &[b't'; MAX_THREAD_NAME],
+            239,
+            SystemTime::now(),
+        );
+        let mut encoded = Vec::new();
+        frames.encode(&mut encoded).unwrap();
+        assert_eq!(encoded.len(), UnresolvedFrames::MAX_ENCODED_LEN);
+    }
+
+    #[test]
+    fn truncated_spill_file_is_an_error() {
+        let mut arr = TempFdArray::<Entry<usize>>::new().unwrap();
+        while arr.flushed_len == 0 {
+            arr.push(Entry { item: 1, count: 1 }).unwrap();
+        }
+        arr.file.as_file().set_len(arr.flushed_len - 1).unwrap();
+
+        let err = arr.for_each(|_| {}).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
     }
 }
