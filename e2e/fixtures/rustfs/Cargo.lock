@@ -70,9 +70,9 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cc"
-version = "1.8.0"
+version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6651c9ed80effdc7db0ff72512157f901af5e3549e341e24b1dd4887d836d838"
+checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -112,9 +112,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.14"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "findshlibs"
@@ -650,18 +650,19 @@ checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustfs-mimalloc"
-version = "0.7.0"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f40353bb1b86c737dd68a403ae2fb4ca0c9917f8f54b1dad3a14f4d6be61ecc3"
+checksum = "c73b5961c224231a7d7ee9ae84ad6fba4fb1f92b5dc61a552f9ec85a06edecea"
 dependencies = [
  "rustfs-mimalloc-sys",
+ "rustversion",
 ]
 
 [[package]]
 name = "rustfs-mimalloc-profiling"
-version = "0.8.1"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "552afee8c9fc39d804167d32d7284843d0e9cd11ca9347ea93c3189207825839"
+checksum = "dccaa6c6f2d3aa0c8508aea2573ec833288d0ad18117e436cb58e4a9b6afdc9e"
 dependencies = [
  "backtrace",
  "findshlibs",
@@ -673,9 +674,9 @@ dependencies = [
 
 [[package]]
 name = "rustfs-mimalloc-sys"
-version = "0.7.0"
+version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "291d2eabf67ff4fcc9e630e8644d0f503a41d016a8adb2d41853538b2bda71e9"
+checksum = "34aa1d99b0dc310e5221a5d03a250c657598e93ebe7d0f9a99ebc36b98e823ec"
 dependencies = [
  "cc",
 ]
