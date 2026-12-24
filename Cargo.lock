@@ -1115,11 +1115,12 @@ dependencies = [
 
 [[package]]
 name = "libmimalloc-sys"
-version = "0.1.49"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
 dependencies = [
  "cc",
+ "rustversion",
 ]
 
 [[package]]
@@ -1196,11 +1197,26 @@ dependencies = [
 
 [[package]]
 name = "mimalloc"
-version = "0.1.52"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+checksum = "e946aba5f3f43cc5637f603fb533f7506a17908d3a0a23a9c034892fb6602217"
 dependencies = [
  "libmimalloc-sys",
+ "rustversion",
+]
+
+[[package]]
+name = "mimalloc-profiling"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a81717dd34139843e02792e3317310e9696b91dbe7d4bf20276074204d93d322"
+dependencies = [
+ "backtrace",
+ "findshlibs",
+ "libc",
+ "log",
+ "object 0.41.0",
+ "prost",
 ]
 
 [[package]]
@@ -1562,12 +1578,12 @@ dependencies = [
  "log",
  "memmap2",
  "mimalloc",
+ "mimalloc-profiling",
  "nix",
  "object 0.41.0",
  "once_cell",
  "prost",
  "reqwest",
- "rustfs-mimalloc-profiling",
  "ruzstd",
  "serde_json",
  "smallvec",
@@ -1788,20 +1804,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "rustfs-mimalloc-profiling"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0f70ac65bb51c618271ab5a1bc80cefb0226f5c3fa079aefe5e177ba513f94e"
-dependencies = [
- "backtrace",
- "findshlibs",
- "libc",
- "log",
- "object 0.41.0",
- "prost",
 ]
 
 [[package]]

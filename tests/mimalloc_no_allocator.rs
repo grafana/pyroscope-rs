@@ -14,6 +14,6 @@ fn initialization_rejects_a_missing_sampling_allocator() {
     };
     assert_eq!(
         error.source().and_then(|source| source.downcast_ref()),
-        Some(&rustfs_mimalloc_profiling::Error::AllocatorNotObserved)
+        Some(&mimalloc_profiling::Error::AllocatorNotObserved)
     );
 }

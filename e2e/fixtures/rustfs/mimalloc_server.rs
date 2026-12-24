@@ -1,4 +1,4 @@
-use rustfs_mimalloc_profiling::SamplingAllocator;
+use mimalloc_profiling::SamplingAllocator;
 
 #[global_allocator]
 static ALLOC: SamplingAllocator<rustfs_mimalloc::MiMalloc> =
