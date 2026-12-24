@@ -20,6 +20,7 @@ use uuid::Uuid;
 mod encoding;
 
 const LOG_TAG: &str = "Pyroscope::Session";
+const MAX_RETAINED_PROTOBUF_CAPACITY: usize = 256 * 1024;
 const LABEL_SCOPE_NAME: &str = "otel.scope.name";
 const LABEL_SCOPE_VERSION: &str = "otel.scope.version";
 const LABEL_PROCESS_RUNTIME_NAME: &str = "process.runtime.name";
@@ -67,13 +68,14 @@ impl SessionManager {
                     }
                 }))
                 .build()?;
+            let mut protobuf = Vec::new();
             while let Ok(signal) = rx.recv() {
                 match signal {
                     SessionSignal::Session(session) => {
                         // Send the session
                         // Matching is done here (instead of ?) to avoid breaking
                         // the SessionManager thread if the server is not available.
-                        match (*session).push(&client) {
+                        match (*session).push(&client, &mut protobuf) {
                             Ok(_) => log::trace!("SessionManager - Session sent"),
                             Err(e) => log::error!("SessionManager - Failed to send session: {e}"),
                         }
@@ -136,7 +138,7 @@ impl Session {
         })
     }
 
-    fn push(mut self, client: &reqwest::blocking::Client) -> Result<()> {
+    fn push(mut self, client: &reqwest::blocking::Client, protobuf: &mut Vec<u8>) -> Result<()> {
         log::info!(target: LOG_TAG, "Sending Session: {} - {}", self.from, self.until);
 
         let url = upload_url(&self.config.url)?;
@@ -169,12 +171,7 @@ impl Session {
             }],
         };
 
-        // Release both source buffers before waiting for the HTTP response.
-        let body = {
-            let protobuf = request.encode_to_vec();
-            drop(request);
-            encoding::gzip(&protobuf)?
-        };
+        let body = gzip_push_request(request, protobuf)?;
 
         let mut req_builder = client
             .post(url)
@@ -215,6 +212,23 @@ impl Session {
         _ = response.copy_to(&mut std::io::sink());
         Ok(())
     }
+}
+
+fn gzip_push_request(request: PushRequest, protobuf: &mut Vec<u8>) -> Result<Vec<u8>> {
+    protobuf.clear();
+    protobuf.reserve_exact(request.encoded_len());
+    request.encode(&mut *protobuf).map_err(|error| {
+        PyroscopeError::new_with_source("Failed to encode profile upload", error)
+    })?;
+    drop(request);
+
+    let body = encoding::gzip(protobuf);
+    if protobuf.capacity() > MAX_RETAINED_PROTOBUF_CAPACITY {
+        *protobuf = Vec::new();
+    } else {
+        protobuf.clear();
+    }
+    Ok(body?)
 }
 
 fn same_upload_origin(initial: &Url, destination: &Url) -> bool {
@@ -271,7 +285,42 @@ fn push_label_if_absent(labels: &mut Vec<LabelPair>, name: &str, value: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{same_upload_origin, upload_url, Url};
+    use super::{
+        gzip_push_request, same_upload_origin, upload_url, Message, PushRequest, RawProfileSeries,
+        RawSample, Url, MAX_RETAINED_PROTOBUF_CAPACITY,
+    };
+    use std::io::Read;
+
+    #[test]
+    fn upload_buffer_reuses_capacity_and_releases_large_profiles() {
+        let request = |size| PushRequest {
+            series: vec![RawProfileSeries {
+                labels: Vec::new(),
+                samples: vec![RawSample {
+                    raw_profile: vec![42; size],
+                    id: String::new(),
+                }],
+            }],
+        };
+
+        let mut buffer = Vec::new();
+        gzip_push_request(request(8_192), &mut buffer).unwrap();
+        let retained_capacity = buffer.capacity();
+        assert!(retained_capacity >= 8_192);
+
+        let expected = request(128);
+        let body = gzip_push_request(expected.clone(), &mut buffer).unwrap();
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(body.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(PushRequest::decode(decoded.as_slice()).unwrap(), expected);
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.capacity(), retained_capacity);
+
+        gzip_push_request(request(MAX_RETAINED_PROTOBUF_CAPACITY), &mut buffer).unwrap();
+        assert_eq!(buffer.capacity(), 0);
+    }
 
     #[test]
     fn upload_redirect_preserves_the_initial_origin() {
