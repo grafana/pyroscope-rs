@@ -481,6 +481,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimalloc-profiling"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a81717dd34139843e02792e3317310e9696b91dbe7d4bf20276074204d93d322"
+dependencies = [
+ "backtrace",
+ "findshlibs",
+ "libc",
+ "log",
+ "object 0.41.0",
+ "prost",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -585,9 +599,9 @@ dependencies = [
  "flate2",
  "libc",
  "log",
+ "mimalloc-profiling",
  "prost",
  "reqwest",
- "rustfs-mimalloc-profiling",
  "serde_json",
  "thiserror",
  "url",
@@ -599,8 +613,8 @@ name = "pyroscope-upstream-mimalloc-fixture"
 version = "0.0.0"
 dependencies = [
  "mimalloc",
+ "mimalloc-profiling",
  "pyroscope",
- "rustfs-mimalloc-profiling",
 ]
 
 [[package]]
@@ -656,20 +670,6 @@ name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
-
-[[package]]
-name = "rustfs-mimalloc-profiling"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dccaa6c6f2d3aa0c8508aea2573ec833288d0ad18117e436cb58e4a9b6afdc9e"
-dependencies = [
- "backtrace",
- "findshlibs",
- "libc",
- "log",
- "object 0.41.0",
- "prost",
-]
 
 [[package]]
 name = "rustversion"

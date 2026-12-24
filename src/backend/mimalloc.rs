@@ -1,14 +1,16 @@
-//! Experimental Pyroscope adapter for the standalone `rustfs-mimalloc-profiling` crate.
+//! Experimental Pyroscope adapter for the standalone `mimalloc-profiling` crate.
 //!
 //! This optional backend may change or be removed independently of stable backends.
-//! Install [`rustfs_mimalloc_profiling::SamplingAllocator`] from `rustfs-mimalloc-profiling` as the global allocator, then pass
+//! Install [`mimalloc_profiling::SamplingAllocator`] from `mimalloc-profiling` as the global allocator, then pass
 //! [`mimalloc_backend`] to the agent builder. Sampling, live heap tracking,
 //! symbolization and pprof generation are owned by the profiling crate.
 //!
 //! Applications select the provider, such as `mimalloc::MiMalloc` or
 //! `rustfs_mimalloc::MiMalloc`. Install the sampling wrapper to observe allocations.
+//! The application allocator and this backend must share the same
+//! `mimalloc-profiling` crate instance.
 
-use rustfs_mimalloc_profiling::{mimalloc_stats, MimallocConfig, Profiler};
+use mimalloc_profiling::{mimalloc_stats, MimallocConfig, Profiler};
 
 use crate::{
     backend::{Backend, BackendImpl, BackendUninitialized, ReportBatch, ReportData},
@@ -17,7 +19,7 @@ use crate::{
 
 /// Configuration for the experimental Pyroscope mimalloc adapter.
 ///
-/// Import allocator and profiler types directly from `rustfs-mimalloc-profiling`.
+/// Import allocator and profiler types directly from `mimalloc-profiling`.
 /// The adapter uses a larger bounded sample queue for the SDK's default
 /// ten-second upload interval. Capacity is a sample count, not a throughput
 /// guarantee: overload still drops samples and emits a warning on each affected report.
@@ -50,7 +52,7 @@ impl From<MimallocConfig> for MimallocBackendConfig {
 /// Create a mimalloc allocation memory profiling backend.
 ///
 /// The returned backend should be passed to `PyroscopeAgentBuilder::new`, and
-/// the process must install [`rustfs_mimalloc_profiling::SamplingAllocator`] as its global allocator.
+/// the process must install [`mimalloc_profiling::SamplingAllocator`] as its global allocator.
 ///
 /// # Examples
 ///
@@ -59,7 +61,7 @@ impl From<MimallocConfig> for MimallocBackendConfig {
 ///     mimalloc_backend, MimallocBackendConfig,
 /// };
 /// use pyroscope::pyroscope::PyroscopeAgentBuilder;
-/// use rustfs_mimalloc_profiling::SamplingAllocator;
+/// use mimalloc_profiling::SamplingAllocator;
 ///
 /// #[global_allocator]
 /// static ALLOC: SamplingAllocator<mimalloc::MiMalloc> =
@@ -120,7 +122,7 @@ impl Backend for Mimalloc {
         let bytes = profiler.report().map_err(|error| {
             PyroscopeError::new_with_source("mimalloc: failed to collect profile", error)
         })?;
-        // The full snapshot scans registered thread buffers. Keep tracking
+        // Diagnostic snapshots probe registered thread buffers. Keep tracking
         // interval deltas when warnings can be enabled at runtime.
         if log::STATIC_MAX_LEVEL >= log::Level::Warn {
             let stats = mimalloc_stats();
