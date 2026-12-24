@@ -4,9 +4,9 @@ mod push_receiver;
 
 #[cfg(feature = "backend-mimalloc")]
 mod tests {
+    use mimalloc_profiling::{mimalloc_stats, MimallocConfig, SamplingAllocator};
     use pyroscope::backend::mimalloc::{mimalloc_backend, MimallocBackendConfig};
     use pyroscope::backend::{ReportData, Tag, ThreadTag};
-    use rustfs_mimalloc_profiling::{mimalloc_stats, MimallocConfig, SamplingAllocator};
     use std::sync::Mutex;
 
     #[global_allocator]
@@ -16,7 +16,7 @@ mod tests {
 
     #[test]
     fn adapter_and_standalone_profiler_share_one_recorder() {
-        use rustfs_mimalloc_profiling::{Error, Profiler};
+        use mimalloc_profiling::{Error, Profiler};
         let _guard = TEST_LOCK.lock().unwrap();
         let backend = live_backend();
         let tag = ThreadTag::new(

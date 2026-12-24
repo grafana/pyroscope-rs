@@ -7,7 +7,7 @@ use pyroscope::{
     },
     pyroscope::PyroscopeAgentBuilder,
 };
-use rustfs_mimalloc_profiling::MimallocConfig;
+use mimalloc_profiling::MimallocConfig;
 
 const RETAINED_SIZE: usize = 2 * 1024 * 1024;
 
