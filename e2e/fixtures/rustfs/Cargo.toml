@@ -7,9 +7,9 @@ publish = false
 [workspace]
 
 [dependencies]
-rustfs-mimalloc-profiling = { version = "0.7.6", default-features = false }
+mimalloc-profiling = { version = "0.1", default-features = false }
 pyroscope = { path = "../../..", default-features = false, features = ["backend-mimalloc"] }
-rustfs-mimalloc = "0.7.0"
+rustfs-mimalloc = "0.8.2"
 
 [[test]]
 name = "mimalloc_server"

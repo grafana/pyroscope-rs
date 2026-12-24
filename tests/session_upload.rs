@@ -41,7 +41,12 @@ fn raw_pprof_upload_preserves_bytes_and_http_contract() {
         )
         .basic_auth("test".into(), "secret".into())
         .tenant_id("test-tenant".into())
-        .tags(vec![("env", "test"), ("__name__", "ignored")]);
+        .tags(vec![
+            ("env", "test"),
+            ("__name__", "ignored"),
+            ("service_name", "explicit-service"),
+            ("otel.scope.version", "explicit-version"),
+        ]);
         config
             .http_headers
             .insert("X-Test-Header".into(), "upload-test".into());
@@ -70,7 +75,15 @@ fn raw_pprof_upload_preserves_bytes_and_http_contract() {
             .map(|l| (l.name.as_str(), l.value.as_str()))
             .collect();
         assert_eq!(labels["__name__"], fixture.profile_type);
-        assert_eq!(labels["service_name"], "upload-test");
+        assert_eq!(labels["service_name"], "explicit-service");
+        assert_eq!(labels["otel.scope.name"], "com.grafana.pyroscope/rust");
+        assert_eq!(labels["otel.scope.version"], "explicit-version");
+        assert_eq!(labels["process.runtime.name"], "rust");
+        assert_eq!(
+            labels.len(),
+            series.labels.len(),
+            "each tag is emitted once"
+        );
         assert_eq!(labels["env"], "test");
         assert_eq!(series.samples.len(), 1);
         assert_eq!(
@@ -126,6 +139,10 @@ fn structured_upload_preserves_transform_counts_tags_and_metadata() {
                 data: ReportData::Reports(reports),
             },
         );
+        assert!(captured.request.series[0]
+            .labels
+            .iter()
+            .any(|label| label.name == "service_name" && label.value == "cpu-test"));
         let p =
             Profile::decode(captured.request.series[0].samples[0].raw_profile.as_slice()).unwrap();
         assert_eq!(p.sample.len(), 64);

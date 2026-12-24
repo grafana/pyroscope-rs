@@ -10,9 +10,9 @@
 //! MIMALLOC_LIVE_HEAP=1 cargo run --example mimalloc --features backend-mimalloc
 //! ```
 
+use mimalloc_profiling::SamplingAllocator;
 use pyroscope::backend::mimalloc::{mimalloc_backend, MimallocBackendConfig};
 use pyroscope::pyroscope::PyroscopeAgentBuilder;
-use rustfs_mimalloc_profiling::SamplingAllocator;
 use std::time::Duration;
 
 #[global_allocator]
