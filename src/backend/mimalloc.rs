@@ -120,14 +120,18 @@ impl Backend for Mimalloc {
         let bytes = profiler.report().map_err(|error| {
             PyroscopeError::new_with_source("mimalloc: failed to collect profile", error)
         })?;
-        let stats = mimalloc_stats();
-        let dropped = stats.dropped_samples.saturating_sub(self.losses.0);
-        let dropped_live = stats.dropped_live_samples.saturating_sub(self.losses.1);
-        self.losses = (stats.dropped_samples, stats.dropped_live_samples);
-        if dropped != 0 || dropped_live != 0 {
-            log::warn!(target: "pyroscope::backend::mimalloc",
-                "Incomplete mimalloc profile: dropped {dropped} allocation samples and {dropped_live} live samples since the previous report; ring_capacity={}, report_drain_limit={}. Increase capacity or sample interval, or shorten the upload interval.",
-                self.config.ring_capacity, self.config.report_drain_limit);
+        // The full snapshot scans registered thread buffers. Keep tracking
+        // interval deltas when warnings can be enabled at runtime.
+        if log::STATIC_MAX_LEVEL >= log::Level::Warn {
+            let stats = mimalloc_stats();
+            let dropped = stats.dropped_samples.saturating_sub(self.losses.0);
+            let dropped_live = stats.dropped_live_samples.saturating_sub(self.losses.1);
+            self.losses = (stats.dropped_samples, stats.dropped_live_samples);
+            if dropped != 0 || dropped_live != 0 {
+                log::warn!(target: "pyroscope::backend::mimalloc",
+                    "Incomplete mimalloc profile: dropped {dropped} allocation samples and {dropped_live} live samples since the previous report; ring_capacity={}, report_drain_limit={}. Increase capacity or sample interval, or shorten the upload interval.",
+                    self.config.ring_capacity, self.config.report_drain_limit);
+            }
         }
         Ok(ReportBatch {
             profile_type: "memory".into(),
