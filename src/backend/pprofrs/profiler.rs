@@ -292,7 +292,7 @@ extern "C" fn perf_signal_handler(
                 }
             }
 
-            let mut bt: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]> =
+            let mut bt: SmallVec<<TraceImpl as Trace>::Frame, MAX_DEPTH> =
                 SmallVec::with_capacity(MAX_DEPTH);
             let mut index = 0;
 
@@ -453,7 +453,7 @@ impl Profiler {
     // This function has to be AS-safe
     pub fn sample(
         &mut self,
-        backtrace: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]>,
+        backtrace: SmallVec<<TraceImpl as Trace>::Frame, MAX_DEPTH>,
         thread_name: &[u8],
         thread_id: u64,
         sample_timestamp: SystemTime,

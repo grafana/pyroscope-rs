@@ -18,7 +18,7 @@ fn resolve_in_perfmap(_ip: usize) -> Option<Symbol> {
 
 #[derive(Clone)]
 pub struct UnresolvedFrames {
-    pub frames: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]>,
+    pub frames: SmallVec<<TraceImpl as Trace>::Frame, MAX_DEPTH>,
     pub thread_name: [u8; MAX_THREAD_NAME],
     pub thread_name_length: usize,
     pub thread_id: u64,
@@ -46,7 +46,7 @@ impl Debug for UnresolvedFrames {
 
 impl UnresolvedFrames {
     pub fn new(
-        frames: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]>,
+        frames: SmallVec<<TraceImpl as Trace>::Frame, MAX_DEPTH>,
         tn: &[u8],
         thread_id: u64,
         sample_timestamp: SystemTime,
