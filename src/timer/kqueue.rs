@@ -15,6 +15,8 @@ use std::{
 
 const LOG_TAG: &str = "Pyroscope::Timer";
 
+const WAKE_IDENT: usize = 2;
+
 /// A thread that sends a notification every 10th second
 ///
 /// Timer will send an event to attached listeners (mpsc::Sender) every 10th
@@ -27,6 +29,9 @@ const LOG_TAG: &str = "Pyroscope::Timer";
 pub struct Timer {
     /// A vector to store listeners (mpsc::Sender)
     txs: Arc<Mutex<Vec<Sender<TimerSignal>>>>,
+
+    /// kqueue descriptor, used by `drop_listeners` to wake the thread
+    kqueue: i32,
 
     /// Thread handle
     pub handle: Option<JoinHandle<Result<()>>>,
@@ -48,6 +53,7 @@ impl Timer {
         txs.lock()?.push(tx);
 
         let kqueue = kqueue()?;
+        Timer::user_event(kqueue, libc::EV_ADD | libc::EV_CLEAR, 0)?;
 
         let handle = Some({
             let txs = txs.clone();
@@ -55,6 +61,12 @@ impl Timer {
                 // Wait for initial expiration
                 let initial_event = Timer::register_initial_expiration(kqueue, cycle)?;
                 Timer::wait_event(kqueue, [initial_event].as_mut_ptr())?;
+
+                // Woken by drop_listeners before the first tick
+                if txs.lock()?.is_empty() {
+                    log::info!(target: LOG_TAG, "Timer thread terminated");
+                    return Ok(());
+                }
 
                 // Register loop event
                 let loop_event = Timer::register_loop_expiration(kqueue, cycle)?;
@@ -95,7 +107,11 @@ impl Timer {
             })
         });
 
-        Ok(Self { handle, txs })
+        Ok(Self {
+            handle,
+            txs,
+            kqueue,
+        })
     }
 
     /// Attach an mpsc::Sender to Timer
@@ -112,8 +128,36 @@ impl Timer {
 
     /// Clear the listeners (txs) from Timer. This will shutdown the Timer thread
     pub fn drop_listeners(&mut self) -> Result<()> {
-        let txs = Arc::clone(&self.txs);
-        txs.lock()?.clear();
+        let mut txs = self.txs.lock()?;
+        if txs.is_empty() {
+            return Ok(());
+        }
+        txs.clear();
+
+        Timer::user_event(self.kqueue, 0, libc::NOTE_TRIGGER)?;
+
+        Ok(())
+    }
+
+    /// Register or trigger the user event that wakes the timer thread
+    fn user_event(kqueue: i32, flags: u16, fflags: u32) -> Result<()> {
+        let event = libc::kevent {
+            ident: WAKE_IDENT,
+            filter: libc::EVFILT_USER,
+            flags,
+            fflags,
+            data: 0,
+            udata: std::ptr::null_mut::<libc::c_void>(),
+        };
+
+        kevent(
+            kqueue,
+            [event].as_ptr(),
+            1,
+            [].as_mut_ptr(),
+            0,
+            std::ptr::null(),
+        )?;
 
         Ok(())
     }
