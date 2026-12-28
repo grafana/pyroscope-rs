@@ -9,7 +9,6 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::{
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -49,7 +48,7 @@ impl Timer {
         txs.lock()?.push(tx);
 
         let timer_fd = Timer::set_timerfd(cycle)?;
-        let epoll_fd = Timer::create_epollfd(&timer_fd)?;
+        let epoll_fd = Timer::create_epollfd(timer_fd)?;
 
         let handle = Some({
             let txs = txs.clone();
@@ -57,13 +56,17 @@ impl Timer {
                 loop {
                     // Exit thread if there are no listeners
                     if txs.lock()?.is_empty() {
+                        // Close file descriptors
+                        unsafe { libc::close(timer_fd) };
+                        unsafe { libc::close(epoll_fd) };
+
                         log::info!(target: LOG_TAG, "Timer thread terminated");
 
                         return Ok::<_, PyroscopeError>(());
                     }
 
                     // Fire @ 10th sec
-                    let res = Timer::epoll_wait(&timer_fd, &epoll_fd);
+                    let res = Timer::epoll_wait(timer_fd, epoll_fd);
                     if matches!(&res, Err(PyroscopeError::Io(err)) if err.kind() == std::io::ErrorKind::Interrupted)
                     {
                         continue;
@@ -100,14 +103,14 @@ impl Timer {
     }
 
     /// create and set a timer file descriptor
-    fn set_timerfd(cycle: Duration) -> Result<OwnedFd> {
+    fn set_timerfd(cycle: Duration) -> Result<libc::c_int> {
         // Set the timer to use the system time.
         let clockid: libc::clockid_t = libc::CLOCK_REALTIME;
         // Non-blocking file descriptor
-        let clock_flags = libc::TFD_NONBLOCK | libc::TFD_CLOEXEC;
+        let clock_flags: libc::c_int = libc::TFD_NONBLOCK;
 
-        // SAFETY: timerfd_create returned a new, valid descriptor on success.
-        let tfd = unsafe { OwnedFd::from_raw_fd(timerfd_create(clockid, clock_flags)?) };
+        // Create timer fd
+        let tfd = timerfd_create(clockid, clock_flags)?;
 
         // Get the next event time
         let first_fire = get_time_range(0, cycle)?.until;
@@ -139,16 +142,16 @@ impl Timer {
         let set_flags = libc::TFD_TIMER_ABSTIME;
 
         // Set the timer
-        timerfd_settime(tfd.as_raw_fd(), set_flags, &mut new_value, &mut old_value)?;
+        timerfd_settime(tfd, set_flags, &mut new_value, &mut old_value)?;
 
         // Return file descriptor
         Ok(tfd)
     }
 
     /// Create a new epoll file descriptor and add the timer to its interests
-    fn create_epollfd(timer_fd: &OwnedFd) -> Result<OwnedFd> {
-        // SAFETY: epoll_create1 returned a new, valid descriptor on success.
-        let epoll_fd = unsafe { OwnedFd::from_raw_fd(epoll_create1(libc::EPOLL_CLOEXEC)?) };
+    fn create_epollfd(timer_fd: libc::c_int) -> Result<libc::c_int> {
+        // create a new epoll fd
+        let epoll_fd = epoll_create1(0)?;
 
         // event to pull
         let mut event = libc::epoll_event {
@@ -159,31 +162,27 @@ impl Timer {
         let epoll_flags = libc::EPOLL_CTL_ADD;
 
         // add event to the epoll
-        epoll_ctl(
-            epoll_fd.as_raw_fd(),
-            epoll_flags,
-            timer_fd.as_raw_fd(),
-            &mut event,
-        )?;
+        epoll_ctl(epoll_fd, epoll_flags, timer_fd, &mut event)?;
 
         // return epoll fd
         Ok(epoll_fd)
     }
 
     /// Wait for an event on the epoll file descriptor
-    fn epoll_wait(timer_fd: &OwnedFd, epoll_fd: &OwnedFd) -> Result<()> {
-        let mut event = libc::epoll_event { events: 0, u64: 0 };
+    fn epoll_wait(timer_fd: libc::c_int, epoll_fd: libc::c_int) -> Result<()> {
+        // vector to store events
+        let mut events = Vec::with_capacity(1);
 
-        // SAFETY: event has storage for the one event requested.
+        // wait for the timer to fire an event. This is function will block.
         unsafe {
-            epoll_wait(epoll_fd.as_raw_fd(), &mut event, 1, -1)?;
+            epoll_wait(epoll_fd, events.as_mut_ptr(), 1, -1)?;
         }
 
         // read the value from the timerfd. This is required to re-arm the timer.
         let mut buffer: u64 = 0;
         let bufptr: *mut _ = &mut buffer;
         unsafe {
-            read(timer_fd.as_raw_fd(), bufptr as *mut libc::c_void, 8)?;
+            read(timer_fd, bufptr as *mut libc::c_void, 8)?;
         }
 
         Ok(())
