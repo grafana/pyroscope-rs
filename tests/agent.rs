@@ -42,6 +42,15 @@ fn test_config_tags_multiple() {
 
 #[test]
 fn stopping_after_report_failure_returns_the_error_and_cleans_up() {
+    check_failed_report(false, "backend report failed");
+}
+
+#[test]
+fn stopping_after_report_panic_shuts_down_with_live_tag_wrappers() {
+    check_failed_report(true, "Profiler worker panicked");
+}
+
+fn check_failed_report(panic_on_report: bool, expected_error: &str) {
     use pyroscope::{
         backend::{Backend, BackendImpl, ReportBatch},
         pyroscope::PyroscopeAgentBuilder,
@@ -49,14 +58,17 @@ fn stopping_after_report_failure_returns_the_error_and_cleans_up() {
     };
     use std::{
         sync::{
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicUsize, Ordering},
             mpsc, Arc,
         },
         thread,
         time::Duration,
     };
 
-    struct FailingBackend(Arc<AtomicBool>);
+    struct FailingBackend {
+        shutdowns: Arc<AtomicUsize>,
+        panic_on_report: bool,
+    }
 
     impl Backend for FailingBackend {
         fn initialize(&mut self) -> Result<()> {
@@ -64,23 +76,29 @@ fn stopping_after_report_failure_returns_the_error_and_cleans_up() {
         }
 
         fn shutdown(self: Box<Self>) -> Result<()> {
-            self.0.store(true, Ordering::Relaxed);
+            self.shutdowns.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
 
         fn report(&mut self) -> Result<ReportBatch> {
+            if self.panic_on_report {
+                panic!("backend report panicked");
+            }
             Err(PyroscopeError::new("backend report failed"))
         }
     }
 
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdowns = Arc::new(AtomicUsize::new(0));
     let agent = PyroscopeAgentBuilder::new(
         "http://localhost:4040",
         "stop-test",
         100,
         "test",
         "0",
-        BackendImpl::new(Box::new(FailingBackend(shutdown.clone()))),
+        BackendImpl::new(Box::new(FailingBackend {
+            shutdowns: shutdowns.clone(),
+            panic_on_report,
+        })),
     )
     .upload_interval(Duration::from_secs(1))
     .build()
@@ -88,6 +106,7 @@ fn stopping_after_report_failure_returns_the_error_and_cleans_up() {
     .start()
     .unwrap();
 
+    let (add_tag, remove_tag) = agent.tag_wrapper();
     let (tx, rx) = mpsc::channel();
     let worker = thread::spawn(move || {
         let result = agent.stop().map(|ready| ready.shutdown());
@@ -98,6 +117,8 @@ fn stopping_after_report_failure_returns_the_error_and_cleans_up() {
         .expect("stop should return after the worker exits")
         .unwrap_err();
     worker.join().unwrap();
-    assert!(error.to_string().contains("backend report failed"));
-    assert!(shutdown.load(Ordering::Relaxed));
+    assert!(error.to_string().contains(expected_error), "{error}");
+    assert_eq!(shutdowns.load(Ordering::Relaxed), 1);
+    assert!(add_tag("key".into(), "value".into()).is_err());
+    assert!(remove_tag("key".into(), "value".into()).is_err());
 }
