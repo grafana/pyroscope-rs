@@ -1,0 +1,10 @@
+[package]
+name = "pyroscope-timestamps-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+pyroscope = { path = "../../..", default-features = false, features = ["backend-pprof-rs"] }

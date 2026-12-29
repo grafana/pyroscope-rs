@@ -1,4 +1,7 @@
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use crate::{error::Result, PyroscopeError};
 
@@ -59,91 +62,53 @@ impl fmt::Display for ThreadId {
     }
 }
 
-/// Return the current time in seconds.
-pub fn get_current_time_secs() -> Result<u64> {
-    Ok(std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs())
+/// Unix timestamp in nanoseconds. Times before the epoch are reported as 0.
+pub(crate) fn unix_nanos(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64
 }
 
-#[cfg(test)]
-mod get_current_time_secs_tests {
-    use crate::utils::get_current_time_secs;
-
-    #[test]
-    fn get_current_time_secs_success() {
-        assert!(get_current_time_secs().is_ok())
-    }
-}
-
-/// A representation of a time range. The time range is represented by a start
-/// time, an end time, a current time and remaining time in seconds. The
-/// remaining time is the duration in seconds until the end time.
-#[derive(Debug, PartialEq)]
-pub struct TimeRange {
-    pub from: u64,
-    pub until: u64,
-    pub current: u64,
-    pub rem: u64,
-}
-
-/// Return a range of timestamps in the form [start, end).
-/// The range is inclusive of start and exclusive of end.
+/// Random delay before the first snapshot, uniformly distributed over
+/// `[1ms, interval)`.
 ///
-/// `interval` is the bucket size: timestamps are aligned down to a whole-second
-/// multiple of it and the returned window is one interval wide.
-pub fn get_time_range(timestamp: u64, interval: Duration) -> Result<TimeRange> {
-    // if timestamp is 0, then get the current time
-    if timestamp == 0 {
-        return get_time_range(get_current_time_secs()?, interval);
-    }
-
-    // Bucketing works in whole seconds; clamp to a 1s minimum to avoid a
-    // divide-by-zero below.
-    let interval = interval.as_secs().max(1);
-
-    Ok(TimeRange {
-        from: timestamp / interval * interval,
-        until: timestamp / interval * interval + interval,
-        current: timestamp,
-        rem: interval - (timestamp % interval),
-    })
+/// Later snapshots follow at a fixed `interval`, so this delay is the phase of
+/// the upload cycle. Randomizing it keeps processes that start together from
+/// uploading together for as long as they live.
+pub(crate) fn random_initial_delay(interval: Duration) -> Duration {
+    // Version 4 UUIDs come from the OS random source; the low 32 bits hold no
+    // version or variant bits.
+    let random = uuid::Uuid::new_v4().as_u128() as u32;
+    let fraction = f64::from(random) / (f64::from(u32::MAX) + 1.0);
+    // The timers have millisecond resolution at best, and zero disarms a timerfd.
+    interval.mul_f64(fraction).max(Duration::from_millis(1))
 }
 
 #[cfg(test)]
-mod get_time_range_tests {
-    use crate::utils::{get_time_range, TimeRange};
-    use std::time::Duration;
+mod time_tests {
+    use super::{random_initial_delay, unix_nanos};
+    use std::{
+        collections::HashSet,
+        time::{Duration, UNIX_EPOCH},
+    };
 
     #[test]
-    fn get_time_range_verify() {
-        assert_eq!(
-            get_time_range(1644194479, Duration::from_secs(10)).unwrap(),
-            TimeRange {
-                from: 1644194470,
-                until: 1644194480,
-                current: 1644194479,
-                rem: 1,
-            }
-        );
-        assert_eq!(
-            get_time_range(1644194470, Duration::from_secs(10)).unwrap(),
-            TimeRange {
-                from: 1644194470,
-                until: 1644194480,
-                current: 1644194470,
-                rem: 10,
-            }
-        );
-        assert_eq!(
-            get_time_range(1644194476, Duration::from_secs(10)).unwrap(),
-            TimeRange {
-                from: 1644194470,
-                until: 1644194480,
-                current: 1644194476,
-                rem: 4,
-            }
-        );
+    fn unix_nanos_keeps_sub_second_precision() {
+        let time = UNIX_EPOCH + Duration::new(1644194479, 123_456_789);
+        assert_eq!(unix_nanos(time), 1_644_194_479_123_456_789);
+        assert_eq!(unix_nanos(UNIX_EPOCH - Duration::from_secs(1)), 0);
+    }
+
+    #[test]
+    fn random_initial_delay_spreads_over_the_interval() {
+        let interval = Duration::from_secs(10);
+        let delays: Vec<Duration> = (0..1000).map(|_| random_initial_delay(interval)).collect();
+        assert!(delays
+            .iter()
+            .all(|d| *d >= Duration::from_millis(1) && *d < interval));
+        // Every one-second slice of the interval gets some of the load.
+        let slices: HashSet<u64> = delays.iter().map(Duration::as_secs).collect();
+        assert_eq!(slices.len(), 10);
     }
 }
 
@@ -155,7 +120,7 @@ pub(crate) fn rustc_version() -> Option<&'static str> {
 mod rustc_version_tests {
 
     #[test]
-    fn get_time_range_verify() {
+    fn rustc_version_verify() {
         let version = super::rustc_version().expect("build.rs provided COMPILER_VERSION");
         // println!("{}", version); // "rustc 1.96.0 (ac68faa20 2026-05-25)"
         let fields: Vec<_> = version.split(" ").collect();

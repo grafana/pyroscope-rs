@@ -4,7 +4,10 @@ use pyroscope::{
     pyroscope::PyroscopeConfig,
     session::{Session, SessionManager, SessionSignal},
 };
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, UNIX_EPOCH},
+};
 
 #[test]
 fn test_session_manager_new() {
@@ -35,10 +38,12 @@ fn test_session_new() {
         data: ReportData::Reports(vec![Report::new(HashMap::new())]),
     };
 
-    let session = Session::new(1950, config, batch).unwrap();
+    let from = UNIX_EPOCH + Duration::from_millis(1_941_234);
+    let until = UNIX_EPOCH + Duration::from_millis(1_948_765);
+    let session = Session::new(from, until, config, batch).unwrap();
 
-    assert_eq!(session.from, 1940);
-    assert_eq!(session.until, 1950);
+    assert_eq!(session.from, from);
+    assert_eq!(session.until, until);
 }
 
 #[test]
@@ -57,5 +62,5 @@ fn test_session_send_error() {
         data: ReportData::Reports(vec![Report::new(HashMap::new())]),
     };
 
-    let _session = Session::new(1950, config, batch).unwrap();
+    let _session = Session::new(UNIX_EPOCH, UNIX_EPOCH, config, batch).unwrap();
 }

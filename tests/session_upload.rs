@@ -1,4 +1,8 @@
-use std::{collections::HashMap, io::Read};
+use std::{
+    collections::HashMap,
+    io::Read,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use prost::Message;
 use pyroscope::{
@@ -13,13 +17,19 @@ mod profile_fixture;
 #[path = "support/push_receiver.rs"]
 mod push_receiver;
 
+// Not a multiple of the upload interval, nor of a second.
+const START_NANOS: u64 = 1_644_194_473_123_456_789;
+const DURATION_NANOS: u64 = 7_654_321_987;
+
 fn upload(
     receiver: push_receiver::PushReceiver,
     config: PyroscopeConfig,
     batch: ReportBatch,
 ) -> push_receiver::CapturedPush {
     let manager = SessionManager::new().unwrap();
-    let session = Session::new(1950, config, batch).unwrap();
+    let from = UNIX_EPOCH + Duration::from_nanos(START_NANOS);
+    let until = from + Duration::from_nanos(DURATION_NANOS);
+    let session = Session::new(from, until, config, batch).unwrap();
     manager
         .push(SessionSignal::Session(Box::new(session)))
         .unwrap();
@@ -131,8 +141,8 @@ fn structured_upload_preserves_transform_counts_tags_and_metadata() {
         assert_eq!(p.sample.len(), 64);
         assert_eq!(p.function.len(), 64 * 16);
         assert_eq!(p.location.len(), 64 * 16);
-        assert_eq!(p.time_nanos, 1940 * 1_000_000_000);
-        assert_eq!(p.duration_nanos, 10 * 1_000_000_000);
+        assert_eq!(p.time_nanos, START_NANOS as i64);
+        assert_eq!(p.duration_nanos, DURATION_NANOS as i64);
         assert_eq!(p.period, 10_000_000);
         assert_eq!(
             p.sample.iter().map(|s| s.value[0]).sum::<i64>(),
