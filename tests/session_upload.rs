@@ -1,14 +1,15 @@
 use std::{
     collections::HashMap,
     io::Read,
-    time::{Duration, UNIX_EPOCH},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use prost::Message;
 use pyroscope::{
-    backend::{ReportBatch, ReportData, Tag},
+    backend::{Backend, BackendImpl, ReportBatch, ReportData, Tag},
     encode::gen::google::Profile,
-    pyroscope::PyroscopeConfig,
+    pyroscope::{PyroscopeAgentBuilder, PyroscopeConfig},
     session::{Session, SessionManager, SessionSignal},
 };
 
@@ -163,4 +164,59 @@ fn structured_upload_preserves_transform_counts_tags_and_metadata() {
             .all(|f| p.string_table[f.filename as usize] == "src/workload.rs"));
         assert!(p.location.iter().all(|l| l.line[0].line >= 42));
     }
+}
+
+struct StructuredBackend;
+
+impl Backend for StructuredBackend {
+    fn initialize(&mut self) -> pyroscope::Result<()> {
+        Ok(())
+    }
+
+    fn shutdown(self: Box<Self>) -> pyroscope::Result<()> {
+        Ok(())
+    }
+
+    fn report(&mut self) -> pyroscope::Result<ReportBatch> {
+        Ok(ReportBatch {
+            profile_type: "process_cpu".into(),
+            data: ReportData::Reports(profile_fixture::structured_reports(1)),
+        })
+    }
+}
+
+// Servers reject profiles that start too long ago, so the time in which the
+// agent was not running must not count.
+#[test]
+fn time_before_start_is_not_part_of_the_first_profile() {
+    let paused = Duration::from_millis(1500);
+    let since_epoch = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let receiver = push_receiver::PushReceiver::start();
+    let agent = PyroscopeAgentBuilder::new(
+        &receiver.url,
+        "start-test",
+        100,
+        "test-rs",
+        "1",
+        BackendImpl::new(Box::new(StructuredBackend)),
+    )
+    // Only `stop()` uploads.
+    .upload_interval(Duration::from_secs(24 * 3600))
+    .build()
+    .unwrap();
+    thread::sleep(paused);
+
+    let before = since_epoch();
+    let agent = agent.start().unwrap();
+    let after = since_epoch();
+    drop(agent.stop().unwrap());
+
+    let captured = receiver.finish();
+    let p = Profile::decode(captured.request.series[0].samples[0].raw_profile.as_slice()).unwrap();
+    let start = Duration::from_nanos(p.time_nanos as u64);
+    assert!(
+        (before..=after).contains(&start),
+        "profile starts at {start:?}, the agent started between {before:?} and {after:?}"
+    );
+    assert!(Duration::from_nanos(p.duration_nanos as u64) < paused);
 }

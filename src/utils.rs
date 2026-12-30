@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{error::Result, PyroscopeError};
@@ -69,6 +69,44 @@ pub(crate) fn unix_nanos(time: SystemTime) -> u64 {
         .as_nanos() as u64
 }
 
+/// The same moment on the wall clock and on the monotonic clock
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Moment {
+    pub(crate) wall: SystemTime,
+    monotonic: Instant,
+}
+
+impl Moment {
+    pub(crate) fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            monotonic: Instant::now(),
+        }
+    }
+
+    /// Wall-clock start of the interval from `start` to `self`.
+    ///
+    /// Normally `start.wall`, so that consecutive intervals are contiguous. If
+    /// the wall clock was set in between, the start is derived from the
+    /// monotonic clock instead: the interval keeps its real duration.
+    pub(crate) fn interval_start(&self, start: &Moment) -> SystemTime {
+        // Well above the slewing by NTP within an upload interval.
+        const CLOCK_STEP: Duration = Duration::from_secs(1);
+
+        let duration = self.monotonic.saturating_duration_since(start.monotonic);
+        let measured = self.wall.checked_sub(duration).unwrap_or(UNIX_EPOCH);
+        let difference = match measured.duration_since(start.wall) {
+            Ok(difference) => difference,
+            Err(error) => error.duration(),
+        };
+        if start.wall <= self.wall && difference < CLOCK_STEP {
+            start.wall
+        } else {
+            measured
+        }
+    }
+}
+
 /// Random delay before the first snapshot, uniformly distributed over
 /// `[1ms, interval)`.
 ///
@@ -86,10 +124,10 @@ pub(crate) fn random_initial_delay(interval: Duration) -> Duration {
 
 #[cfg(test)]
 mod time_tests {
-    use super::{random_initial_delay, unix_nanos};
+    use super::{random_initial_delay, unix_nanos, Moment};
     use std::{
         collections::HashSet,
-        time::{Duration, UNIX_EPOCH},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
     #[test]
@@ -97,6 +135,40 @@ mod time_tests {
         let time = UNIX_EPOCH + Duration::new(1644194479, 123_456_789);
         assert_eq!(unix_nanos(time), 1_644_194_479_123_456_789);
         assert_eq!(unix_nanos(UNIX_EPOCH - Duration::from_secs(1)), 0);
+    }
+
+    #[test]
+    fn interval_start_survives_clock_steps() {
+        let duration = Duration::from_secs(10);
+        let start = Moment {
+            wall: UNIX_EPOCH + Duration::new(1_644_194_479, 123_456_789),
+            monotonic: Instant::now(),
+        };
+        let end = |wall: SystemTime| Moment {
+            wall,
+            monotonic: start.monotonic + duration,
+        };
+        let hour = Duration::from_secs(3600);
+
+        // A slewed clock must not open a gap to the previous interval.
+        for wall in [
+            start.wall + duration,
+            start.wall + duration + Duration::from_millis(5),
+            start.wall + duration - Duration::from_millis(5),
+        ] {
+            assert_eq!(end(wall).interval_start(&start), start.wall);
+        }
+        for wall in [start.wall + duration + hour, start.wall + duration - hour] {
+            assert_eq!(end(wall).interval_start(&start), wall - duration);
+        }
+
+        // A small step back within a short interval must not turn it around.
+        let short = Duration::from_millis(100);
+        let end = Moment {
+            wall: start.wall - Duration::from_millis(400),
+            monotonic: start.monotonic + short,
+        };
+        assert_eq!(end.interval_start(&start), end.wall - short);
     }
 
     #[test]

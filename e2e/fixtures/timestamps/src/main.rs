@@ -39,8 +39,8 @@ fn main() {
         builder = builder.upload_interval(millis("UPLOAD_INTERVAL_MS"));
     }
     let agent = builder.build().expect("build agent");
-    println!("collecting {before} {}", unix_nanos());
     let agent = agent.start().expect("start agent");
+    println!("collecting {before} {}", unix_nanos());
 
     let started = Instant::now();
     while started.elapsed() < run_for {
