@@ -81,6 +81,7 @@ rustls-tls = ["reqwest/rustls"]
 native-tls = ["reqwest/native-tls"]
 native-tls-vendored = ["reqwest/native-tls-vendored"]
 rustls-no-provider = ["reqwest/rustls-no-provider"]
+# Requires Rust 1.100 or later because of smallvec 2.
 backend-pprof-rs = [
     "dep:backtrace",
     "dep:backtrace",

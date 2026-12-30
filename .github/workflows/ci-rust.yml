@@ -39,6 +39,9 @@ jobs:
           toolchain: "1.100"
           components: clippy
 
+      - name: Check backend-pprof-rs on its minimum Rust version (1.100)
+        run: cargo check --locked --lib --no-default-features --features backend-pprof-rs
+
       - name: Run clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- --deny warnings
 
