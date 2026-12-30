@@ -148,14 +148,20 @@ fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
 
     let status = response.status();
     if !status.is_success() {
+        use std::io::Read;
+
+        // Consume ordinary error responses for HTTP/1.1 reuse. Bound the total
+        // read, including any preview, even when Content-Length is unknown.
+        let mut body = response.take(ERROR_BODY_DRAIN_LIMIT);
         let summary = format!("Pyroscope upload returned HTTP {}", status.as_u16());
         if log::log_enabled!(target: "pyroscope::upload_response", log::Level::Debug)
             && std::env::var("PYROSCOPE_LOG_UPLOAD_RESPONSE").as_deref() == Ok("1")
         {
-            if let Some(detail) = response_preview(response) {
+            if let Some(detail) = response_preview(&mut body) {
                 log::debug!(target: "pyroscope::upload_response", "{summary}: {detail}");
             }
         }
+        let _ = std::io::copy(&mut body, &mut std::io::sink());
         return Err(crate::PyroscopeError::AdHoc(summary));
     }
 
@@ -163,6 +169,7 @@ fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
     Ok(())
 }
 
+const ERROR_BODY_DRAIN_LIMIT: u64 = 64 * 1024;
 const ERROR_BODY_LIMIT: usize = 4096;
 
 fn response_preview(body: impl std::io::Read) -> Option<String> {
@@ -208,8 +215,8 @@ fn response_preview_bounds_reads_and_escapes_control_characters() {
 }
 
 #[test]
-fn upload_errors_omit_reflected_secrets_and_request_urls() {
-    use std::io::{Read, Write};
+fn upload_errors_preserve_keepalive_and_omit_reflected_secrets() {
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
     struct Capture;
@@ -236,25 +243,43 @@ fn upload_errors_omit_reflected_secrets_and_request_urls() {
     let url = format!("http://{}/upload?key=private", server.local_addr().unwrap());
     let worker = thread::spawn(move || {
         let (mut stream, _) = server.accept().unwrap();
+        // A second connection must fail so the next upload proves reuse.
+        drop(server);
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let mut request = [0; 1024];
-        assert!(stream.read(&mut request).unwrap() > 0);
-        let body = b"tenant limit exceeded\r\nretry later?key=private";
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut read_post = || {
+            let mut lines = (&mut reader).lines();
+            assert!(lines
+                .next()
+                .expect("expected another POST on the same socket")
+                .unwrap()
+                .starts_with("POST "));
+            while !lines.next().unwrap().unwrap().is_empty() {}
+        };
+        read_post();
+        let mut body = b"tenant limit exceeded\r\nretry later?key=private".to_vec();
+        body.resize(32 * 1024, b'x');
         write!(
             stream,
-            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )
         .unwrap();
-        stream.write_all(body).unwrap();
+        stream.write_all(&body).unwrap();
+        read_post();
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
     });
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
+        .http1_only()
         .build()
         .unwrap();
     let error = send_upload(client.post(&url)).unwrap_err();
+    send_upload(client.post(&url)).expect("reuse the connection after a 503");
     worker.join().unwrap();
     assert!(error.to_string().contains("503"));
     assert!(!error.to_string().contains("private"));
