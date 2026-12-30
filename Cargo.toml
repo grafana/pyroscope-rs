@@ -26,7 +26,7 @@ thiserror = "2.0"
 log = "0.4"
 reqwest = { version = "0.13", features = ["blocking", "query"], default-features = false }
 uuid = { version = "1.20.0", features = ["v4"] }
-url = "2.2.2"
+url = "2.5.9"
 flate2 = "1.1.9"
 libc = "^0.2.124"
 prost = "0.14"
