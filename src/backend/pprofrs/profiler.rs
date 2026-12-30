@@ -6,7 +6,6 @@ use std::time::SystemTime;
 
 use nix::sys::signal;
 use once_cell::sync::Lazy;
-use smallvec::SmallVec;
 use spin::RwLock;
 
 use crate::backend::pprofrs::backtrace::{Trace, TraceImpl};
@@ -15,7 +14,7 @@ use crate::backend::pprofrs::error::{Error, Result};
 use crate::backend::pprofrs::frames::UnresolvedFrames;
 use crate::backend::pprofrs::report::ReportBuilder;
 use crate::backend::pprofrs::timer::Timer;
-use crate::backend::pprofrs::{MAX_DEPTH, MAX_THREAD_NAME};
+use crate::backend::pprofrs::MAX_THREAD_NAME;
 
 pub(crate) static PROFILER: Lazy<RwLock<Result<Profiler>>> =
     Lazy::new(|| RwLock::new(Profiler::new()));
@@ -330,26 +329,12 @@ extern "C" fn perf_signal_handler(
                 }
             }
 
-            let mut bt: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]> =
-                SmallVec::with_capacity(MAX_DEPTH);
-            let mut index = 0;
-
-            let sample_timestamp: SystemTime = SystemTime::now();
+            let sample_timestamp = SystemTime::now();
             let (trace_timestamp_ns, native_thread_id) =
                 sample_metadata(profiler.individual_samples);
             if profiler.individual_samples && (trace_timestamp_ns == 0 || native_thread_id == 0) {
                 return;
             }
-            TraceImpl::trace(ucontext, |frame| {
-                if index < MAX_DEPTH {
-                    bt.push(frame.clone());
-                    index += 1;
-                    true
-                } else {
-                    false
-                }
-            });
-
             let current_thread = unsafe { libc::pthread_self() };
             let mut name = [0; MAX_THREAD_NAME];
             let name_ptr = &mut name as *mut [libc::c_char] as *mut libc::c_char;
@@ -357,14 +342,12 @@ extern "C" fn perf_signal_handler(
             write_thread_name(current_thread, &mut name);
 
             let name = unsafe { std::ffi::CStr::from_ptr(name_ptr) };
-            profiler.sample(
-                bt,
-                name.to_bytes(),
-                current_thread as u64,
-                sample_timestamp,
-                trace_timestamp_ns,
-                native_thread_id,
-            );
+            let mut frames =
+                UnresolvedFrames::new(name.to_bytes(), current_thread as u64, sample_timestamp);
+            frames.trace_timestamp_ns = trace_timestamp_ns;
+            frames.os_thread_id = native_thread_id;
+            TraceImpl::trace(ucontext, |frame| frames.push(frame));
+            profiler.sample(frames);
         }
     }
 }
@@ -504,25 +487,14 @@ impl Profiler {
 
     fn sample_limit_reached(&self) -> bool {
         self.sample_limit
-            .map_or(false, |limit| self.sample_counter >= limit)
+            .is_some_and(|limit| self.sample_counter >= limit)
     }
 
     // This function has to be AS-safe
-    pub fn sample(
-        &mut self,
-        backtrace: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]>,
-        thread_name: &[u8],
-        thread_id: u64,
-        sample_timestamp: SystemTime,
-        trace_timestamp_ns: u64,
-        native_thread_id: u64,
-    ) {
+    fn sample(&mut self, frames: UnresolvedFrames) {
         if self.sample_limit_reached() {
             return;
         }
-        let mut frames = UnresolvedFrames::new(backtrace, thread_name, thread_id, sample_timestamp);
-        frames.trace_timestamp_ns = trace_timestamp_ns;
-        frames.os_thread_id = native_thread_id;
         self.sample_counter = self.sample_counter.saturating_add(1);
 
         if let Ok(()) = self.data.add(frames, 1) {}
@@ -584,7 +556,7 @@ pub mod tests {
         // Like the unwind test, run with --test-threads 1 for allocation counting.
         let mut profiler = Profiler::new().unwrap();
         profiler.start().unwrap();
-        profiler.sample(SmallVec::new(), b"old", 1, SystemTime::now(), 0, 0);
+        profiler.sample(UnresolvedFrames::new(b"old", 1, SystemTime::now()));
 
         ALLOC.enable_count_alloc();
         let result = profiler.stop();
@@ -597,7 +569,7 @@ pub mod tests {
         assert_eq!(profiler.data.try_iter().unwrap().count(), 0);
 
         profiler.start().unwrap();
-        profiler.sample(SmallVec::new(), b"new", 2, SystemTime::now(), 0, 0);
+        profiler.sample(UnresolvedFrames::new(b"new", 2, SystemTime::now()));
         assert_eq!(profiler.sample_counter, 1);
         {
             let mut samples = profiler.data.try_iter().unwrap();
@@ -689,14 +661,16 @@ mod sample_tests {
         for individual in [false, true] {
             let mut profiler = Profiler::new().unwrap();
             for offset in 1..=2 {
-                profiler.sample(
-                    SmallVec::new(),
+                let mut frames = UnresolvedFrames::new(
                     b"worker",
                     7,
                     SystemTime::UNIX_EPOCH + Duration::from_secs(offset),
-                    if individual { offset } else { 0 },
-                    if individual { 42 } else { 0 },
                 );
+                if individual {
+                    frames.trace_timestamp_ns = offset;
+                    frames.os_thread_id = 42;
+                }
+                profiler.sample(frames);
             }
             let lock = RwLock::new(Ok(profiler));
             let report = ReportBuilder::new(&lock).build_and_clear(false).unwrap();
@@ -724,7 +698,7 @@ mod sample_tests {
             let mut profiler = Profiler::new().unwrap();
             profiler.sample_limit = Some(limit);
             for _ in 0..3 {
-                profiler.sample(SmallVec::new(), b"worker", 7, SystemTime::UNIX_EPOCH, 0, 0);
+                profiler.sample(UnresolvedFrames::new(b"worker", 7, SystemTime::UNIX_EPOCH));
             }
             assert_eq!(profiler.sample_counter, limit);
             assert!(profiler.sample_limit_reached());

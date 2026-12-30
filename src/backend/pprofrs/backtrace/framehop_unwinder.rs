@@ -134,7 +134,7 @@ fn read_stack(pipes: &mut Pipes, addr: u64) -> Result<u64, ()> {
 
 static UNWINDER: Lazy<RwLock<FramehopUnwinder>> =
     Lazy::new(|| RwLock::new(FramehopUnwinder::new()));
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Frame {
     pub ip: usize,
 }
