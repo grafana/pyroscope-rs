@@ -103,6 +103,55 @@ pub struct Session {
     pub until: u64,
 }
 
+fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
+    let mut response = request
+        .timeout(Duration::from_secs(10))
+        .send()
+        .map_err(reqwest::Error::without_url)?;
+
+    let status = response.status();
+    if !status.is_success() {
+        return Err(crate::PyroscopeError::AdHoc(format!(
+            "Pyroscope upload returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+
+    _ = response.copy_to(&mut std::io::sink());
+    Ok(())
+}
+
+#[test]
+fn upload_errors_omit_response_bodies_and_request_urls() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/upload?key=private", server.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = [0; 1024];
+        assert!(stream.read(&mut request).unwrap() > 0);
+        stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 7\r\nConnection: close\r\n\r\nprivate").unwrap();
+    });
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let error = send_upload(client.post(&url)).unwrap_err();
+    worker.join().unwrap();
+    assert!(error.to_string().contains("503"));
+    assert!(!error.to_string().contains("private"));
+
+    // The listener has been dropped, so this request fails during transport.
+    let error = send_upload(client.post(&url)).unwrap_err();
+    assert!(matches!(&error, crate::PyroscopeError::Reqwest(e) if e.url().is_none()));
+    assert!(!error.to_string().contains("private"));
+}
+
 impl Session {
     /// Create a new Session
     /// # Example
@@ -198,25 +247,7 @@ impl Session {
             req_builder = req_builder.header(k, v);
         }
 
-        let mut response = req_builder
-            .body(body)
-            .timeout(Duration::from_secs(10))
-            .send()?;
-
-        let status = response.status();
-
-        if status.is_success() {
-            let mut sink = std::io::sink();
-            _ = response.copy_to(&mut sink);
-        } else {
-            let resp = response.text();
-            let resp = match &resp {
-                Ok(t) => t,
-                Err(_) => "",
-            };
-            log::error!(target: LOG_TAG, "Sending Session failed {} {}", status.as_u16(), resp);
-        }
-        Ok(())
+        send_upload(req_builder.body(body))
     }
 }
 
