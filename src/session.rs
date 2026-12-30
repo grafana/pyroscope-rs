@@ -47,8 +47,31 @@ pub struct SessionManager {
     pub tx: SyncSender<SessionSignal>,
 }
 
+fn same_upload_origin(initial: &Url, destination: &Url) -> bool {
+    initial.scheme() == destination.scheme()
+        && initial.host() == destination.host()
+        && initial.port_or_known_default() == destination.port_or_known_default()
+}
+
+#[test]
+fn upload_redirect_preserves_the_initial_origin() {
+    let initial = Url::parse("https://profiles.example/initial").unwrap();
+    for (destination, expected) in [
+        ("https://PROFILES.example:443/next", true),
+        ("http://profiles.example/next", false),
+        ("https://profiles.example:8443/next", false),
+        ("https://other.example/next", false),
+    ] {
+        assert_eq!(
+            same_upload_origin(&initial, &Url::parse(destination).unwrap()),
+            expected,
+            "{destination}"
+        );
+    }
+}
+
 impl SessionManager {
-    /// Create a new SessionManager
+    /// Follow profile upload redirects only within the configured HTTP(S) origin.
     pub fn new() -> Result<Self> {
         log::info!(target: LOG_TAG, "Creating SessionManager");
 
@@ -58,7 +81,15 @@ impl SessionManager {
         // Create a thread for the SessionManager
         let handle = Some(thread::spawn(move || {
             log::trace!(target: LOG_TAG, "Started");
-            let client = reqwest::blocking::Client::new();
+            let client = reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if matches!(attempt.previous().first(), Some(initial) if same_upload_origin(initial, attempt.url())) {
+                        reqwest::redirect::Policy::default().redirect(attempt)
+                    } else {
+                        attempt.stop()
+                    }
+                }))
+                .build()?;
             while let Ok(signal) = rx.recv() {
                 match signal {
                     SessionSignal::Session(session) => {
