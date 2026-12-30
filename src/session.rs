@@ -73,6 +73,10 @@ fn upload_redirect_preserves_the_initial_origin() {
 
 impl SessionManager {
     /// Follow profile upload redirects only within the configured HTTP(S) origin.
+    ///
+    /// To troubleshoot a trusted server, set `PYROSCOPE_LOG_UPLOAD_RESPONSE=1`
+    /// and enable DEBUG for `pyroscope::upload_response`. The first 4 KiB may
+    /// contain sensitive data reflected by the server.
     pub fn new() -> Result<Self> {
         log::info!(target: LOG_TAG, "Creating SessionManager");
 
@@ -134,6 +138,170 @@ pub struct Session {
     pub from: u64,
     // unix time todo remove comment, use types
     pub until: u64,
+}
+
+fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
+    let mut response = request
+        .timeout(Duration::from_secs(10))
+        .send()
+        .map_err(reqwest::Error::without_url)?;
+
+    let status = response.status();
+    if !status.is_success() {
+        use std::io::Read;
+
+        // Consume ordinary error responses for HTTP/1.1 reuse. Bound the total
+        // read, including any preview, even when Content-Length is unknown.
+        let mut body = response.take(ERROR_BODY_DRAIN_LIMIT);
+        let summary = format!("Pyroscope upload returned HTTP {}", status.as_u16());
+        if log::log_enabled!(target: "pyroscope::upload_response", log::Level::Debug)
+            && std::env::var("PYROSCOPE_LOG_UPLOAD_RESPONSE").as_deref() == Ok("1")
+        {
+            if let Some(detail) = response_preview(&mut body) {
+                log::debug!(target: "pyroscope::upload_response", "{summary}: {detail}");
+            }
+        }
+        let _ = std::io::copy(&mut body, &mut std::io::sink());
+        return Err(crate::PyroscopeError::AdHoc(summary));
+    }
+
+    _ = response.copy_to(&mut std::io::sink());
+    Ok(())
+}
+
+const ERROR_BODY_DRAIN_LIMIT: u64 = 64 * 1024;
+const ERROR_BODY_LIMIT: usize = 4096;
+
+fn response_preview(body: impl std::io::Read) -> Option<String> {
+    use std::io::Read;
+
+    let mut bytes = Vec::new();
+    // Read one extra byte to distinguish an exact fit from a truncated response.
+    body.take(ERROR_BODY_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+
+    let suffix = if bytes.len() > ERROR_BODY_LIMIT {
+        bytes.truncate(ERROR_BODY_LIMIT);
+        " [truncated]"
+    } else {
+        ""
+    };
+    let detail = String::from_utf8_lossy(&bytes);
+    // Debug formatting escapes control characters in server-provided text.
+    Some(format!("{detail:?}{suffix}"))
+}
+
+#[test]
+fn response_preview_bounds_reads_and_escapes_control_characters() {
+    let data = vec![b'x'; ERROR_BODY_LIMIT + 64];
+    let mut remaining = data.as_slice();
+    let preview = response_preview(&mut remaining).unwrap();
+    assert!(preview.ends_with("[truncated]"));
+    assert_eq!(remaining.len(), 63);
+    let exact = response_preview(&data[..ERROR_BODY_LIMIT]).unwrap();
+    assert!(!exact.contains("[truncated]"));
+    assert!(exact.contains(&"x".repeat(ERROR_BODY_LIMIT)));
+    assert!(response_preview(std::io::empty()).is_none());
+    assert!(response_preview(&b"bad\xff"[..])
+        .unwrap()
+        .contains("bad\u{fffd}"));
+    let detail = response_preview(&b"tenant limit exceeded\r\nretry later"[..]).unwrap();
+    assert!(detail.contains(r"tenant limit exceeded\r\nretry later"));
+    assert!(!detail.contains(['\r', '\n']));
+}
+
+#[test]
+fn upload_errors_preserve_keepalive_and_omit_reflected_secrets() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    struct Capture;
+    static PREVIEW: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if record.target() == "pyroscope::upload_response" {
+                *PREVIEW.lock().unwrap() = Some(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    log::set_logger(&Capture).unwrap();
+    log::set_max_level(log::LevelFilter::Debug);
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/upload?key=private", server.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        // A second connection must fail so the next upload proves reuse.
+        drop(server);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut read_post = || {
+            let mut lines = (&mut reader).lines();
+            assert!(lines
+                .next()
+                .expect("expected another POST on the same socket")
+                .unwrap()
+                .starts_with("POST "));
+            while !lines.next().unwrap().unwrap().is_empty() {}
+        };
+        read_post();
+        let mut body = b"tenant limit exceeded\r\nretry later?key=private".to_vec();
+        body.resize(32 * 1024, b'x');
+        write!(
+            stream,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(&body).unwrap();
+        read_post();
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .http1_only()
+        .build()
+        .unwrap();
+    let error = send_upload(client.post(&url)).unwrap_err();
+    send_upload(client.post(&url)).expect("reuse the connection after a 503");
+    worker.join().unwrap();
+    assert!(error.to_string().contains("503"));
+    assert!(!error.to_string().contains("private"));
+
+    let preview = PREVIEW.lock().unwrap().take();
+    if std::env::var("PYROSCOPE_LOG_UPLOAD_RESPONSE").as_deref() == Ok("1")
+        && log::STATIC_MAX_LEVEL >= log::Level::Debug
+    {
+        assert!(preview
+            .unwrap()
+            .contains(r"tenant limit exceeded\r\nretry later"));
+    } else {
+        assert!(
+            preview.is_none(),
+            "global DEBUG alone must not log response bodies"
+        );
+    }
+
+    // The listener has been dropped, so this request fails during transport.
+    let error = send_upload(client.post(&url)).unwrap_err();
+    assert!(matches!(&error, crate::PyroscopeError::Reqwest(e) if e.url().is_none()));
+    assert!(!error.to_string().contains("private"));
 }
 
 impl Session {
@@ -218,25 +386,7 @@ impl Session {
             req_builder = req_builder.header(k, v);
         }
 
-        let mut response = req_builder
-            .body(body)
-            .timeout(Duration::from_secs(10))
-            .send()?;
-
-        let status = response.status();
-
-        if status.is_success() {
-            let mut sink = std::io::sink();
-            _ = response.copy_to(&mut sink);
-        } else {
-            let resp = response.text();
-            let resp = match &resp {
-                Ok(t) => t,
-                Err(_) => "",
-            };
-            log::error!(target: LOG_TAG, "Sending Session failed {} {}", status.as_u16(), resp);
-        }
-        Ok(())
+        send_upload(req_builder.body(body))
     }
 }
 
