@@ -24,6 +24,12 @@ pub trait Backend: Send {
     fn shutdown(self: Box<Self>) -> Result<()>;
     /// Generate profiling report
     fn report(&mut self) -> Result<ReportBatch>;
+    /// Discard the samples collected so far. The agent calls this when it
+    /// starts, so that the first report has no samples from before that.
+    /// Backends that do not implement it keep them.
+    fn discard_samples(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// Add a thread tag. Backends without thread-tag support ignore it.
     fn add_tag(&self, _tag: ThreadTag) -> Result<()> {
         Ok(())

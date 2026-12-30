@@ -536,8 +536,13 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
         self.tx = Some(tx);
 
         let config = self.config.clone();
-        // Do not count the time since `build()` or `stop()`: servers reject
-        // profiles that start too long ago.
+        // Do not count the time since `build()` or `stop()`, nor its samples:
+        // servers reject profiles that start too long ago.
+        if let Some(backend) = backend.lock()?.as_mut() {
+            if let Err(err) = backend.discard_samples() {
+                log::warn!(target: LOG_TAG, "Failed to discard samples from before the start: {err}");
+            }
+        }
         let collection_start = Arc::clone(&self.collection_start);
         *collection_start.lock()? = Moment::now();
 

@@ -117,6 +117,17 @@ impl ProfilerGuard<'_> {
     pub fn report(&self) -> ReportBuilder<'_> {
         ReportBuilder::new(self.profiler)
     }
+
+    /// Discard the samples collected so far without stopping profiling.
+    pub fn clear(&self) -> Result<()> {
+        match self.profiler.write().as_mut() {
+            Err(err) => {
+                log::error!("Error in creating profiler: {}", err);
+                Err(Error::Creating)
+            }
+            Ok(profiler) => profiler.clear(),
+        }
+    }
 }
 
 impl<'a> Drop for ProfilerGuard<'a> {

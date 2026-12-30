@@ -92,6 +92,19 @@ impl Backend for Pprof<'_> {
         })
     }
 
+    fn discard_samples(&mut self) -> Result<()> {
+        self.guard
+            .lock()?
+            .as_ref()
+            .ok_or_else(|| PyroscopeError::new("pprof-rs: ProfilerGuard clear error"))?
+            .clear()
+            .map_err(|e| PyroscopeError::new(e.to_string().as_str()))?;
+        // Tag changes move samples here before the next report.
+        self.buffer.lock()?.clear();
+
+        Ok(())
+    }
+
     fn add_tag(&self, tag: ThreadTag) -> Result<()> {
         if self.guard.lock()?.as_ref().is_some() {
             self.dump_report()?;
