@@ -9,7 +9,6 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::{
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -48,13 +47,11 @@ impl Timer {
         let (tx, _rx): (Sender<TimerSignal>, Receiver<TimerSignal>) = channel();
         txs.lock()?.push(tx);
 
-        // SAFETY: kqueue returned a new, valid descriptor on success.
-        let queue = unsafe { OwnedFd::from_raw_fd(kqueue()?) };
+        let kqueue = kqueue()?;
 
         let handle = Some({
             let txs = txs.clone();
             thread::spawn(move || {
-                let kqueue = queue.as_raw_fd();
                 // Wait for initial expiration
                 let initial_event = Timer::register_initial_expiration(kqueue, cycle)?;
                 Timer::wait_event(kqueue, [initial_event].as_mut_ptr())?;
@@ -66,6 +63,7 @@ impl Timer {
                 loop {
                     // Exit thread if there are no listeners
                     if txs.lock()?.is_empty() {
+                        // TODO: should close file descriptors?
                         log::info!(target: LOG_TAG, "Timer thread terminated");
                         return Ok(());
                     }
