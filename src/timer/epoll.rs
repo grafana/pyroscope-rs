@@ -172,11 +172,11 @@ impl Timer {
 
     /// Wait for an event on the epoll file descriptor
     fn epoll_wait(timer_fd: &OwnedFd, epoll_fd: &OwnedFd) -> Result<()> {
-        let mut events = Vec::with_capacity(1);
+        let mut event = libc::epoll_event { events: 0, u64: 0 };
 
-        // SAFETY: events has capacity for the one event requested.
+        // SAFETY: event has storage for the one event requested.
         unsafe {
-            epoll_wait(epoll_fd.as_raw_fd(), events.as_mut_ptr(), 1, -1)?;
+            epoll_wait(epoll_fd.as_raw_fd(), &mut event, 1, -1)?;
         }
 
         // read the value from the timerfd. This is required to re-arm the timer.
