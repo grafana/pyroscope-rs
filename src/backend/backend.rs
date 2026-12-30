@@ -24,8 +24,14 @@ pub trait Backend: Send {
     fn shutdown(self: Box<Self>) -> Result<()>;
     /// Generate profiling report
     fn report(&mut self) -> Result<ReportBatch>;
-    fn add_tag(&self, tag: ThreadTag) -> Result<()>;
-    fn remove_tag(&self, tag: ThreadTag) -> Result<()>;
+    /// Add a thread tag. Backends without thread-tag support ignore it.
+    fn add_tag(&self, _tag: ThreadTag) -> Result<()> {
+        Ok(())
+    }
+    /// Remove a thread tag. Backends without thread-tag support ignore it.
+    fn remove_tag(&self, _tag: ThreadTag) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Marker struct for Empty BackendImpl
@@ -114,13 +120,15 @@ impl<S: BackendAccessible> BackendImpl<S> {
 impl BackendImpl<BackendReady> {
     /// Shutdown the backend and destroy BackendImpl
     pub fn shutdown(self) -> Result<()> {
-        self.backend
-            .lock()?
+        // A report panic can poison the lock. Recover only to take ownership
+        // for teardown, then release the lock before calling backend code.
+        let backend = self
+            .backend
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .ok_or(PyroscopeError::BackendImpl)?
-            .shutdown()?;
-
-        Ok(())
+            .ok_or(PyroscopeError::BackendImpl)?;
+        backend.shutdown()
     }
 
     /// Generate profiling report

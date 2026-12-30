@@ -3,7 +3,7 @@ use std::{
     marker::PhantomData,
     sync::{
         mpsc::{self, Sender},
-        Arc, Condvar, Mutex,
+        Arc,
     },
     thread::JoinHandle,
     time::Duration,
@@ -179,10 +179,11 @@ impl PyroscopeConfig {
 ///
 /// # Example
 /// ```no_run
+/// # #[cfg(feature = "backend-pprof-rs")]
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use pyroscope::pyroscope::PyroscopeAgentBuilder;
 /// use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
 ///
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let agent = PyroscopeAgentBuilder::new(
 ///     "http://localhost:8080", "my-app", 100, "pyroscope-rs", "0.1.0",
 ///     pprof_backend(PprofConfig::default(), BackendConfig::default()),
@@ -190,6 +191,8 @@ impl PyroscopeConfig {
 /// .build()?;
 /// # Ok(())
 /// # }
+/// # #[cfg(not(feature = "backend-pprof-rs"))]
+/// # fn main() {}
 /// ```
 pub struct PyroscopeAgentBuilder {
     /// Profiler backend
@@ -203,6 +206,8 @@ impl PyroscopeAgentBuilder {
     ///
     /// # Example
     /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use pyroscope::pyroscope::PyroscopeAgentBuilder;
     /// use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
     ///
@@ -210,6 +215,10 @@ impl PyroscopeAgentBuilder {
     ///     "http://localhost:8080", "my-app", 100, "pyroscope-rs", "0.1.0",
     ///     pprof_backend(PprofConfig::default(), BackendConfig::default()),
     /// );
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
     /// ```
     pub fn new(
         url: impl AsRef<str>,
@@ -229,10 +238,11 @@ impl PyroscopeAgentBuilder {
     ///
     /// # Example
     /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use pyroscope::pyroscope::PyroscopeAgentBuilder;
     /// use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
     ///
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let agent = PyroscopeAgentBuilder::new(
     ///     "http://localhost:4040", "my-app", 100, "pyroscope-rs", "0.1.0",
     ///     pprof_backend(PprofConfig::default(), BackendConfig::default()),
@@ -241,6 +251,8 @@ impl PyroscopeAgentBuilder {
     /// .build()?;
     /// # Ok(())
     /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
     /// ```
     pub fn url(self, url: impl AsRef<str>) -> Self {
         Self {
@@ -262,10 +274,11 @@ impl PyroscopeAgentBuilder {
     /// This is optional. If not set, the agent will not apply any function.
     /// # Example
     /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use pyroscope::pyroscope::PyroscopeAgentBuilder;
     /// use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
     ///
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let agent = PyroscopeAgentBuilder::new(
     ///     "http://localhost:8080", "my-app", 100, "pyroscope-rs", "0.1.0",
     ///     pprof_backend(PprofConfig::default(), BackendConfig::default()),
@@ -274,6 +287,8 @@ impl PyroscopeAgentBuilder {
     /// .build()?;
     /// # Ok(())
     /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
     /// ```
     pub fn func(self, func: fn(Report) -> Report) -> Self {
         Self {
@@ -286,10 +301,11 @@ impl PyroscopeAgentBuilder {
     ///
     /// # Example
     /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// use pyroscope::pyroscope::PyroscopeAgentBuilder;
     /// use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
     ///
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let agent = PyroscopeAgentBuilder::new(
     ///     "http://localhost:8080", "my-app", 100, "pyroscope-rs", "0.1.0",
     ///     pprof_backend(PprofConfig::default(), BackendConfig::default()),
@@ -298,6 +314,8 @@ impl PyroscopeAgentBuilder {
     /// .build()?;
     /// # Ok(())
     /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
     /// ```
     pub fn tags(self, tags: Vec<(&str, &str)>) -> Self {
         Self {
@@ -358,11 +376,6 @@ impl PyroscopeAgentBuilder {
             session_manager,
             tx: None,
             handle: None,
-            running: Arc::new((
-                #[allow(clippy::mutex_atomic)]
-                Mutex::new(false),
-                Condvar::new(),
-            )),
             _state: PhantomData,
         })
     }
@@ -399,8 +412,6 @@ pub struct PyroscopeAgent<S: PyroscopeAgentState> {
     tx: Option<Sender<TimerSignal>>,
     /// Handle to the thread that runs the Pyroscope Agent
     handle: Option<JoinHandle<Result<()>>>,
-    /// A structure to signal thread termination
-    running: Arc<(Mutex<bool>, Condvar)>,
     /// Profiler backend
     pub backend: BackendImpl<BackendReady>,
     /// Configuration Object
@@ -417,7 +428,6 @@ impl<S: PyroscopeAgentState> PyroscopeAgent<S> {
             session_manager: self.session_manager,
             tx: self.tx,
             handle: self.handle,
-            running: self.running,
             backend: self.backend,
             config: self.config,
             _state: PhantomData,
@@ -483,27 +493,22 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
     ///
     /// # Example
     /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # use pyroscope::pyroscope::PyroscopeAgentBuilder;
     /// # use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let agent = PyroscopeAgentBuilder::new("http://localhost:4040", "my-app", 100, "pyroscope-rs", "0.1.0", pprof_backend(PprofConfig::default(), BackendConfig::default())).build()?;
     /// let agent_running = agent.start()?;
     /// # Ok(())
     /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
     /// ```
     pub fn start(mut self) -> Result<PyroscopeAgent<PyroscopeAgentRunning>> {
         log::debug!(target: LOG_TAG, "Starting");
 
         // Create a clone of Backend
         let backend = Arc::clone(&self.backend.backend);
-        // Call start()
-
-        // set running to true
-        let pair = Arc::clone(&self.running);
-        let (lock, _cvar) = &*pair;
-        let mut running = lock.lock()?;
-        *running = true;
-        drop(running);
 
         // Create a channel to listen for timer signals
         let (tx, rx) = mpsc::channel();
@@ -544,13 +549,6 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                     TimerSignal::Terminate => {
                         log::trace!(target: LOG_TAG, "Session Killed");
 
-                        // Notify the Stop function
-                        let (lock, cvar) = &*pair;
-                        let mut running = lock.lock()?;
-                        *running = false;
-                        cvar.notify_one();
-
-                        // Kill the internal thread
                         return Ok(());
                     }
                 }
@@ -563,38 +561,48 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
 }
 
 impl PyroscopeAgent<PyroscopeAgentRunning> {
-    /// Stop the agent. The agent will stop profiling and send a last report to the server.
+    /// Stop the agent and queue a final profile for upload.
+    ///
+    /// A report worker failure shuts down the agent and returns the error.
     ///
     /// # Example
     /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # use pyroscope::pyroscope::PyroscopeAgentBuilder;
     /// # use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let agent = PyroscopeAgentBuilder::new("http://localhost:4040", "my-app", 100, "pyroscope-rs", "0.1.0", pprof_backend(PprofConfig::default(), BackendConfig::default())).build()?;
     /// # let agent_running = agent.start()?;
     /// let agent_ready = agent_running.stop()?;
     /// # Ok(())
     /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
     /// ```
     pub fn stop(mut self) -> Result<PyroscopeAgent<PyroscopeAgentReady>> {
         log::debug!(target: LOG_TAG, "Stopping");
-        // get tx and send termination signal
-        if let Some(sender) = self.tx.take() {
-            // Send last session
-            sender.send(TimerSignal::NextSnapshot(
-                get_time_range(0, self.config.upload_interval)?.until,
-            ))?;
-            // Terminate PyroscopeAgent internal thread
-            sender.send(TimerSignal::Terminate)?;
-        } else {
-            log::error!("PyroscopeAgent - Missing sender")
+        let signals = self.tx.take().map_or_else(
+            || Err(PyroscopeError::new("Missing profiler worker sender")),
+            |sender| {
+                let snapshot = get_time_range(0, self.config.upload_interval)
+                    .and_then(|range| Ok(sender.send(TimerSignal::NextSnapshot(range.until))?));
+                let terminate = sender.send(TimerSignal::Terminate);
+                snapshot.and(terminate.map_err(PyroscopeError::from))
+            },
+        );
+
+        let worker = self.handle.take().map_or_else(
+            || Err(PyroscopeError::new("Missing profiler worker")),
+            |handle| {
+                handle
+                    .join()
+                    .map_err(|_| PyroscopeError::new("Profiler worker panicked"))?
+            },
+        );
+        if let Err(error) = worker.and(signals) {
+            self.shutdown();
+            return Err(error);
         }
-
-        // Wait for the Thread to finish
-        let pair = Arc::clone(&self.running);
-        let (lock, cvar) = &*pair;
-        let _guard = cvar.wait_while(lock.lock()?, |running| *running)?;
-
         Ok(self.transition())
     }
 
@@ -603,24 +611,23 @@ impl PyroscopeAgent<PyroscopeAgentRunning> {
     ///
     /// # Example
     /// ```no_run
+    /// # #[cfg(feature = "backend-pprof-rs")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # use pyroscope::pyroscope::PyroscopeAgentBuilder;
     /// # use pyroscope::backend::{pprof_backend, PprofConfig, BackendConfig};
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let agent = PyroscopeAgentBuilder::new("http://localhost:4040", "my-app", 100, "pyroscope-rs", "0.1.0", pprof_backend(PprofConfig::default(), BackendConfig::default())).build()?;
     /// # let agent_running = agent.start()?;
     /// let (add_tag, remove_tag) = agent_running.tag_wrapper();
+    /// add_tag("key".to_string(), "value".to_string())?;
+    /// // Run the tagged computation.
+    /// remove_tag("key".to_string(), "value".to_string())?;
     /// # Ok(())
     /// # }
+    /// # #[cfg(not(feature = "backend-pprof-rs"))]
+    /// # fn main() {}
     /// ```
     ///
-    /// The functions can be later called from any thread.
-    ///
-    /// # Example
-    /// ```ignore
-    /// add_tag("key".to_string(), "value".to_string());
-    /// // some computation
-    /// remove_tag("key".to_string(), "value".to_string());
-    /// ```
+    /// The functions can be called from any thread.
     #[allow(clippy::type_complexity)]
     pub fn tag_wrapper(
         &self,
