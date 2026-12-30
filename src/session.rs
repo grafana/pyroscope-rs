@@ -11,7 +11,7 @@ use crate::{
     backend::{ReportBatch, ReportData},
     pyroscope::PyroscopeConfig,
     utils::get_time_range,
-    Result,
+    PyroscopeError, Result,
 };
 use prost::Message;
 use reqwest::Url;
@@ -20,6 +20,7 @@ use uuid::Uuid;
 mod encoding;
 
 const LOG_TAG: &str = "Pyroscope::Session";
+const MAX_RETAINED_PROTOBUF_CAPACITY: usize = 256 * 1024;
 const LABEL_SCOPE_NAME: &str = "otel.scope.name";
 const LABEL_SCOPE_VERSION: &str = "otel.scope.version";
 const LABEL_PROCESS_RUNTIME_NAME: &str = "process.runtime.name";
@@ -80,6 +81,7 @@ impl SessionManager {
 
         // Create a thread for the SessionManager
         let handle = Some(thread::spawn(move || {
+            let mut protobuf = Vec::new();
             log::trace!(target: LOG_TAG, "Started");
             let client = reqwest::blocking::Client::builder()
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -96,7 +98,7 @@ impl SessionManager {
                         // Send the session
                         // Matching is done here (instead of ?) to avoid breaking
                         // the SessionManager thread if the server is not available.
-                        match (*session).push(&client) {
+                        match (*session).push(&client, &mut protobuf) {
                             Ok(_) => log::trace!("SessionManager - Session sent"),
                             Err(e) => log::error!("SessionManager - Failed to send session: {e}"),
                         }
@@ -159,9 +161,10 @@ impl Session {
         })
     }
 
-    fn push(self, client: &reqwest::blocking::Client) -> Result<()> {
+    fn push(mut self, client: &reqwest::blocking::Client, protobuf: &mut Vec<u8>) -> Result<()> {
         log::info!(target: LOG_TAG, "Sending Session: {} - {}", self.from, self.until);
 
+        let url = upload_url(&self.config.url)?;
         let ReportBatch { profile_type, data } = self.batch;
 
         let raw_profile = match data {
@@ -180,7 +183,7 @@ impl Session {
             ),
         };
 
-        let labels = labels_for_profile(&self.config, profile_type);
+        let labels = labels_for_profile(&mut self.config, profile_type);
         let request = PushRequest {
             series: vec![RawProfileSeries {
                 labels,
@@ -191,21 +194,10 @@ impl Session {
             }],
         };
 
-        // Release both source buffers before waiting for the HTTP response.
-        let body = {
-            let protobuf = request.encode_to_vec();
-            drop(request);
-            encoding::gzip(&protobuf)?
-        };
-
-        let mut url = Url::parse(&self.config.url)?;
-        url.path_segments_mut()
-            .unwrap()
-            .push("push.v1.PusherService")
-            .push("Push");
+        let body = gzip_push_request(request, protobuf)?;
 
         let mut req_builder = client
-            .post(url.as_str())
+            .post(url)
             .header(
                 "User-Agent",
                 format!(
@@ -217,10 +209,7 @@ impl Session {
             .header("Content-Encoding", "gzip");
 
         if let Some(basic_auth) = &self.config.basic_auth {
-            req_builder = req_builder.basic_auth(
-                basic_auth.username.clone(),
-                Some(basic_auth.password.clone()),
-            );
+            req_builder = req_builder.basic_auth(&basic_auth.username, Some(&basic_auth.password));
         }
         if let Some(tenant_id) = &self.config.tenant_id {
             req_builder = req_builder.header("X-Scope-OrgID", tenant_id);
@@ -251,20 +240,47 @@ impl Session {
     }
 }
 
-fn labels_for_profile(config: &PyroscopeConfig, profile_type: String) -> Vec<LabelPair> {
+fn gzip_push_request(request: PushRequest, protobuf: &mut Vec<u8>) -> Result<Vec<u8>> {
+    protobuf.clear();
+    protobuf.reserve_exact(request.encoded_len());
+    request.encode(&mut *protobuf).map_err(|error| {
+        PyroscopeError::new_with_source("Failed to encode profile upload", error)
+    })?;
+    drop(request);
+
+    let body = encoding::gzip(protobuf);
+    if protobuf.capacity() > MAX_RETAINED_PROTOBUF_CAPACITY {
+        *protobuf = Vec::new();
+    } else {
+        protobuf.clear();
+    }
+    Ok(body?)
+}
+
+fn upload_url(value: &str) -> Result<Url> {
+    let mut url = Url::parse(value)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(PyroscopeError::new(
+            "Expected an HTTP(S) profile upload URL",
+        ));
+    }
+    url.path_segments_mut()
+        .map_err(|_| PyroscopeError::new("Expected an HTTP(S) profile upload URL"))?
+        .push("push.v1.PusherService")
+        .push("Push");
+    Ok(url)
+}
+
+fn labels_for_profile(config: &mut PyroscopeConfig, profile_type: String) -> Vec<LabelPair> {
     let mut labels: Vec<LabelPair> = Vec::with_capacity(6 + config.tags.len());
     labels.push(LabelPair {
         name: LABEL_PROFILE_NAME.to_string(),
         value: profile_type,
     });
-    for (k, v) in &config.tags {
-        if k == LABEL_PROFILE_NAME {
-            continue;
+    for (name, value) in config.tags.drain() {
+        if name != LABEL_PROFILE_NAME {
+            labels.push(LabelPair { name, value });
         }
-        labels.push(LabelPair {
-            name: k.clone(),
-            value: v.clone(),
-        })
     }
     push_label_if_absent(&mut labels, LABEL_SERVICE_NAME, &config.application_name);
     push_label_if_absent(&mut labels, LABEL_SCOPE_NAME, SCOPE_NAME);
@@ -285,4 +301,53 @@ fn push_label_if_absent(labels: &mut Vec<LabelPair>, name: &str, value: &str) {
         name: name.to_string(),
         value: value.to_string(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        gzip_push_request, upload_url, Message, PushRequest, RawProfileSeries, RawSample,
+        MAX_RETAINED_PROTOBUF_CAPACITY,
+    };
+    use std::io::Read;
+
+    #[test]
+    fn upload_buffer_reuses_capacity_and_releases_large_profiles() {
+        let request = |size| PushRequest {
+            series: vec![RawProfileSeries {
+                labels: Vec::new(),
+                samples: vec![RawSample {
+                    raw_profile: vec![42; size],
+                    id: String::new(),
+                }],
+            }],
+        };
+
+        let mut buffer = Vec::new();
+        gzip_push_request(request(8_192), &mut buffer).unwrap();
+        let retained_capacity = buffer.capacity();
+        assert!(retained_capacity >= 8_192);
+
+        let expected = request(128);
+        let body = gzip_push_request(expected.clone(), &mut buffer).unwrap();
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(body.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(PushRequest::decode(decoded.as_slice()).unwrap(), expected);
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.capacity(), retained_capacity);
+
+        gzip_push_request(request(MAX_RETAINED_PROTOBUF_CAPACITY), &mut buffer).unwrap();
+        assert_eq!(buffer.capacity(), 0);
+    }
+
+    #[test]
+    fn upload_url_validates_the_scheme_and_preserves_the_configured_path() {
+        assert!(upload_url("mailto:profiles@example.com").is_err());
+        assert!(upload_url("file:///profiles").is_err());
+        let url = upload_url("https://profiles.example/prefix?source=sdk").unwrap();
+        assert_eq!(url.path(), "/prefix/push.v1.PusherService/Push");
+        assert_eq!(url.query(), Some("source=sdk"));
+    }
 }
