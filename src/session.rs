@@ -111,18 +111,61 @@ fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
 
     let status = response.status();
     if !status.is_success() {
-        return Err(crate::PyroscopeError::AdHoc(format!(
-            "Pyroscope upload returned HTTP {}",
-            status.as_u16()
-        )));
+        return Err(upload_error(status, response));
     }
 
     _ = response.copy_to(&mut std::io::sink());
     Ok(())
 }
 
+const ERROR_BODY_LIMIT: usize = 4096;
+
+fn upload_error(status: reqwest::StatusCode, body: impl std::io::Read) -> crate::PyroscopeError {
+    use std::io::Read;
+
+    let mut bytes = Vec::new();
+    // Read one extra byte to distinguish an exact fit from a truncated response.
+    let read = body
+        .take(ERROR_BODY_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes);
+    let summary = format!("Pyroscope upload returned HTTP {}", status.as_u16());
+    if read.is_err() || bytes.is_empty() {
+        return crate::PyroscopeError::AdHoc(summary);
+    }
+
+    let suffix = if bytes.len() > ERROR_BODY_LIMIT {
+        bytes.truncate(ERROR_BODY_LIMIT);
+        " [truncated]"
+    } else {
+        ""
+    };
+    let detail = String::from_utf8_lossy(&bytes);
+    // Debug formatting escapes control characters in server-provided text.
+    crate::PyroscopeError::AdHoc(format!("{summary}: {detail:?}{suffix}"))
+}
+
 #[test]
-fn upload_errors_omit_response_bodies_and_request_urls() {
+fn upload_error_bounds_response_reads_and_preserves_status() {
+    let status = reqwest::StatusCode::BAD_REQUEST;
+    let data = vec![b'x'; ERROR_BODY_LIMIT + 64];
+    let mut remaining = data.as_slice();
+    let error = upload_error(status, &mut remaining).to_string();
+    assert!(error.ends_with("[truncated]"));
+    assert_eq!(remaining.len(), 63);
+    let exact = upload_error(status, &data[..ERROR_BODY_LIMIT]).to_string();
+    assert!(!exact.contains("[truncated]"));
+    assert!(exact.contains(&"x".repeat(ERROR_BODY_LIMIT)));
+    assert_eq!(
+        upload_error(status, std::io::empty()).to_string(),
+        "Other: Pyroscope upload returned HTTP 400"
+    );
+    assert!(upload_error(status, &b"bad\xff"[..])
+        .to_string()
+        .contains("bad\u{fffd}"));
+}
+
+#[test]
+fn upload_errors_include_server_diagnostics_and_omit_request_urls() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -135,7 +178,14 @@ fn upload_errors_omit_response_bodies_and_request_urls() {
             .unwrap();
         let mut request = [0; 1024];
         assert!(stream.read(&mut request).unwrap() > 0);
-        stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 7\r\nConnection: close\r\n\r\nprivate").unwrap();
+        let body = b"tenant limit exceeded\r\nretry later";
+        write!(
+            stream,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
     });
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -144,6 +194,10 @@ fn upload_errors_omit_response_bodies_and_request_urls() {
     let error = send_upload(client.post(&url)).unwrap_err();
     worker.join().unwrap();
     assert!(error.to_string().contains("503"));
+    assert!(error
+        .to_string()
+        .contains(r"tenant limit exceeded\r\nretry later"));
+    assert!(!error.to_string().contains(['\r', '\n']));
     assert!(!error.to_string().contains("private"));
 
     // The listener has been dropped, so this request fails during transport.
