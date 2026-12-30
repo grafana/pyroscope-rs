@@ -48,7 +48,10 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
-    /// Create a new SessionManager
+    /// Create a new SessionManager.
+    ///
+    /// Enable debug logging for `pyroscope::upload_response` only when diagnosing
+    /// a trusted server. Its response may contain sensitive request details.
     pub fn new() -> Result<Self> {
         log::info!(target: LOG_TAG, "Creating SessionManager");
 
@@ -111,7 +114,13 @@ fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
 
     let status = response.status();
     if !status.is_success() {
-        return Err(upload_error(status, response));
+        let summary = format!("Pyroscope upload returned HTTP {}", status.as_u16());
+        if log::log_enabled!(target: "pyroscope::upload_response", log::Level::Debug) {
+            if let Some(detail) = response_preview(response) {
+                log::debug!(target: "pyroscope::upload_response", "{summary}: {detail}");
+            }
+        }
+        return Err(crate::PyroscopeError::AdHoc(summary));
     }
 
     _ = response.copy_to(&mut std::io::sink());
@@ -120,17 +129,16 @@ fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
 
 const ERROR_BODY_LIMIT: usize = 4096;
 
-fn upload_error(status: reqwest::StatusCode, body: impl std::io::Read) -> crate::PyroscopeError {
+fn response_preview(body: impl std::io::Read) -> Option<String> {
     use std::io::Read;
 
     let mut bytes = Vec::new();
     // Read one extra byte to distinguish an exact fit from a truncated response.
-    let read = body
-        .take(ERROR_BODY_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes);
-    let summary = format!("Pyroscope upload returned HTTP {}", status.as_u16());
-    if read.is_err() || bytes.is_empty() {
-        return crate::PyroscopeError::AdHoc(summary);
+    body.take(ERROR_BODY_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() {
+        return None;
     }
 
     let suffix = if bytes.len() > ERROR_BODY_LIMIT {
@@ -141,31 +149,30 @@ fn upload_error(status: reqwest::StatusCode, body: impl std::io::Read) -> crate:
     };
     let detail = String::from_utf8_lossy(&bytes);
     // Debug formatting escapes control characters in server-provided text.
-    crate::PyroscopeError::AdHoc(format!("{summary}: {detail:?}{suffix}"))
+    Some(format!("{detail:?}{suffix}"))
 }
 
 #[test]
-fn upload_error_bounds_response_reads_and_preserves_status() {
-    let status = reqwest::StatusCode::BAD_REQUEST;
+fn response_preview_bounds_reads_and_escapes_control_characters() {
     let data = vec![b'x'; ERROR_BODY_LIMIT + 64];
     let mut remaining = data.as_slice();
-    let error = upload_error(status, &mut remaining).to_string();
-    assert!(error.ends_with("[truncated]"));
+    let preview = response_preview(&mut remaining).unwrap();
+    assert!(preview.ends_with("[truncated]"));
     assert_eq!(remaining.len(), 63);
-    let exact = upload_error(status, &data[..ERROR_BODY_LIMIT]).to_string();
+    let exact = response_preview(&data[..ERROR_BODY_LIMIT]).unwrap();
     assert!(!exact.contains("[truncated]"));
     assert!(exact.contains(&"x".repeat(ERROR_BODY_LIMIT)));
-    assert_eq!(
-        upload_error(status, std::io::empty()).to_string(),
-        "Other: Pyroscope upload returned HTTP 400"
-    );
-    assert!(upload_error(status, &b"bad\xff"[..])
-        .to_string()
+    assert!(response_preview(std::io::empty()).is_none());
+    assert!(response_preview(&b"bad\xff"[..])
+        .unwrap()
         .contains("bad\u{fffd}"));
+    let detail = response_preview(&b"tenant limit exceeded\r\nretry later"[..]).unwrap();
+    assert!(detail.contains(r"tenant limit exceeded\r\nretry later"));
+    assert!(!detail.contains(['\r', '\n']));
 }
 
 #[test]
-fn upload_errors_include_server_diagnostics_and_omit_request_urls() {
+fn upload_errors_omit_reflected_secrets_and_request_urls() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -178,7 +185,7 @@ fn upload_errors_include_server_diagnostics_and_omit_request_urls() {
             .unwrap();
         let mut request = [0; 1024];
         assert!(stream.read(&mut request).unwrap() > 0);
-        let body = b"tenant limit exceeded\r\nretry later";
+        let body = b"tenant limit exceeded\r\nretry later?key=private";
         write!(
             stream,
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -194,10 +201,6 @@ fn upload_errors_include_server_diagnostics_and_omit_request_urls() {
     let error = send_upload(client.post(&url)).unwrap_err();
     worker.join().unwrap();
     assert!(error.to_string().contains("503"));
-    assert!(error
-        .to_string()
-        .contains(r"tenant limit exceeded\r\nretry later"));
-    assert!(!error.to_string().contains(['\r', '\n']));
     assert!(!error.to_string().contains("private"));
 
     // The listener has been dropped, so this request fails during transport.
