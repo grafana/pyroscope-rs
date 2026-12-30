@@ -126,13 +126,15 @@ impl<S: BackendAccessible> BackendImpl<S> {
 impl BackendImpl<BackendReady> {
     /// Shutdown the backend and destroy BackendImpl
     pub fn shutdown(self) -> Result<()> {
-        self.backend
-            .lock()?
+        // A report panic can poison the lock. Recover only to take ownership
+        // for teardown, then release the lock before calling backend code.
+        let backend = self
+            .backend
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .ok_or(PyroscopeError::BackendImpl)?
-            .shutdown()?;
-
-        Ok(())
+            .ok_or(PyroscopeError::BackendImpl)?;
+        backend.shutdown()
     }
 
     /// Generate profiling report

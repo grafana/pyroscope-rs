@@ -3,7 +3,7 @@ use std::{
     marker::PhantomData,
     sync::{
         mpsc::{self, Sender},
-        Arc, Condvar, Mutex,
+        Arc, Mutex,
     },
     thread::JoinHandle,
     time::Duration,
@@ -377,11 +377,6 @@ impl PyroscopeAgentBuilder {
             collection_start: Arc::new(Mutex::new(Moment::now())),
             tx: None,
             handle: None,
-            running: Arc::new((
-                #[allow(clippy::mutex_atomic)]
-                Mutex::new(false),
-                Condvar::new(),
-            )),
             _state: PhantomData,
         })
     }
@@ -420,8 +415,6 @@ pub struct PyroscopeAgent<S: PyroscopeAgentState> {
     tx: Option<Sender<TimerSignal>>,
     /// Handle to the thread that runs the Pyroscope Agent
     handle: Option<JoinHandle<Result<()>>>,
-    /// A structure to signal thread termination
-    running: Arc<(Mutex<bool>, Condvar)>,
     /// Profiler backend
     pub backend: BackendImpl<BackendReady>,
     /// Configuration Object
@@ -439,7 +432,6 @@ impl<S: PyroscopeAgentState> PyroscopeAgent<S> {
             collection_start: self.collection_start,
             tx: self.tx,
             handle: self.handle,
-            running: self.running,
             backend: self.backend,
             config: self.config,
             _state: PhantomData,
@@ -521,14 +513,6 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
 
         // Create a clone of Backend
         let backend = Arc::clone(&self.backend.backend);
-        // Call start()
-
-        // set running to true
-        let pair = Arc::clone(&self.running);
-        let (lock, _cvar) = &*pair;
-        let mut running = lock.lock()?;
-        *running = true;
-        drop(running);
 
         // Create a channel to listen for timer signals
         let (tx, rx) = mpsc::channel();
@@ -583,13 +567,6 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                     TimerSignal::Terminate => {
                         log::trace!(target: LOG_TAG, "Session Killed");
 
-                        // Notify the Stop function
-                        let (lock, cvar) = &*pair;
-                        let mut running = lock.lock()?;
-                        *running = false;
-                        cvar.notify_one();
-
-                        // Kill the internal thread
                         return Ok(());
                     }
                 }
@@ -602,7 +579,9 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
 }
 
 impl PyroscopeAgent<PyroscopeAgentRunning> {
-    /// Stop the agent. The agent will stop profiling and send a last report to the server.
+    /// Stop the agent and queue a final profile for upload.
+    ///
+    /// A report worker failure shuts down the agent and returns the error.
     ///
     /// # Example
     /// ```no_run
@@ -620,21 +599,27 @@ impl PyroscopeAgent<PyroscopeAgentRunning> {
     /// ```
     pub fn stop(mut self) -> Result<PyroscopeAgent<PyroscopeAgentReady>> {
         log::debug!(target: LOG_TAG, "Stopping");
-        // get tx and send termination signal
-        if let Some(sender) = self.tx.take() {
-            // Send last session
-            sender.send(TimerSignal::NextSnapshot)?;
-            // Terminate PyroscopeAgent internal thread
-            sender.send(TimerSignal::Terminate)?;
-        } else {
-            log::error!("PyroscopeAgent - Missing sender")
+        let signals = self.tx.take().map_or_else(
+            || Err(PyroscopeError::new("Missing profiler worker sender")),
+            |sender| {
+                let snapshot = sender.send(TimerSignal::NextSnapshot);
+                let terminate = sender.send(TimerSignal::Terminate);
+                snapshot.and(terminate).map_err(PyroscopeError::from)
+            },
+        );
+
+        let worker = self.handle.take().map_or_else(
+            || Err(PyroscopeError::new("Missing profiler worker")),
+            |handle| {
+                handle
+                    .join()
+                    .map_err(|_| PyroscopeError::new("Profiler worker panicked"))?
+            },
+        );
+        if let Err(error) = worker.and(signals) {
+            self.shutdown();
+            return Err(error);
         }
-
-        // Wait for the Thread to finish
-        let pair = Arc::clone(&self.running);
-        let (lock, cvar) = &*pair;
-        let _guard = cvar.wait_while(lock.lock()?, |running| *running)?;
-
         Ok(self.transition())
     }
 
