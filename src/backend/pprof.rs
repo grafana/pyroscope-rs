@@ -160,12 +160,12 @@ impl From<StackBufferWrapper> for StackBuffer {
 impl From<(crate::backend::pprofrs::Report, &BackendConfig)> for StackBufferWrapper {
     fn from(arg: (crate::backend::pprofrs::Report, &BackendConfig)) -> Self {
         let (report, config) = arg;
-        let mut buffer_data: HashMap<StackTrace, usize> = HashMap::new();
-        for (key, value) in report.data.iter() {
-            let stack_trace = Into::<StackTraceWrapper>::into((key.to_owned(), config)).into();
+        let mut buffer_data = HashMap::with_capacity(report.data.len());
+        for (frames, count) in report.data {
+            let stack_trace = Into::<StackTraceWrapper>::into((frames, config)).into();
             // Distinct Frames can convert to the same StackTrace, e.g. when only
             // sample_timestamp differs.
-            *buffer_data.entry(stack_trace).or_insert(0) += value.to_owned() as usize;
+            *buffer_data.entry(stack_trace).or_insert(0) += count as usize;
         }
         StackBufferWrapper(StackBuffer::new(buffer_data))
     }
