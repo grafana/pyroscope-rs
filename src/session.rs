@@ -74,8 +74,9 @@ fn upload_redirect_preserves_the_initial_origin() {
 impl SessionManager {
     /// Follow profile upload redirects only within the configured HTTP(S) origin.
     ///
-    /// Enable debug logging for `pyroscope::upload_response` only when diagnosing
-    /// a trusted server. Its response may contain sensitive request details.
+    /// To troubleshoot a trusted server, set `PYROSCOPE_LOG_UPLOAD_RESPONSE=1`
+    /// and enable DEBUG for `pyroscope::upload_response`. The first 4 KiB may
+    /// contain sensitive data reflected by the server.
     pub fn new() -> Result<Self> {
         log::info!(target: LOG_TAG, "Creating SessionManager");
 
@@ -148,7 +149,9 @@ fn send_upload(request: reqwest::blocking::RequestBuilder) -> Result<()> {
     let status = response.status();
     if !status.is_success() {
         let summary = format!("Pyroscope upload returned HTTP {}", status.as_u16());
-        if log::log_enabled!(target: "pyroscope::upload_response", log::Level::Debug) {
+        if log::log_enabled!(target: "pyroscope::upload_response", log::Level::Debug)
+            && std::env::var("PYROSCOPE_LOG_UPLOAD_RESPONSE").as_deref() == Ok("1")
+        {
             if let Some(detail) = response_preview(response) {
                 log::debug!(target: "pyroscope::upload_response", "{summary}: {detail}");
             }
@@ -209,6 +212,26 @@ fn upload_errors_omit_reflected_secrets_and_request_urls() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    struct Capture;
+    static PREVIEW: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if record.target() == "pyroscope::upload_response" {
+                *PREVIEW.lock().unwrap() = Some(record.args().to_string());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    log::set_logger(&Capture).unwrap();
+    log::set_max_level(log::LevelFilter::Debug);
+
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/upload?key=private", server.local_addr().unwrap());
     let worker = thread::spawn(move || {
@@ -235,6 +258,20 @@ fn upload_errors_omit_reflected_secrets_and_request_urls() {
     worker.join().unwrap();
     assert!(error.to_string().contains("503"));
     assert!(!error.to_string().contains("private"));
+
+    let preview = PREVIEW.lock().unwrap().take();
+    if std::env::var("PYROSCOPE_LOG_UPLOAD_RESPONSE").as_deref() == Ok("1")
+        && log::STATIC_MAX_LEVEL >= log::Level::Debug
+    {
+        assert!(preview
+            .unwrap()
+            .contains(r"tenant limit exceeded\r\nretry later"));
+    } else {
+        assert!(
+            preview.is_none(),
+            "global DEBUG alone must not log response bodies"
+        );
+    }
 
     // The listener has been dropped, so this request fails during transport.
     let error = send_upload(client.post(&url)).unwrap_err();
