@@ -104,7 +104,7 @@ impl Timer {
         // Set the timer to use the system time.
         let clockid: libc::clockid_t = libc::CLOCK_REALTIME;
         // Non-blocking file descriptor
-        let clock_flags = libc::TFD_NONBLOCK;
+        let clock_flags = libc::TFD_NONBLOCK | libc::TFD_CLOEXEC;
 
         // SAFETY: timerfd_create returned a new, valid descriptor on success.
         let tfd = unsafe { OwnedFd::from_raw_fd(timerfd_create(clockid, clock_flags)?) };
@@ -148,7 +148,7 @@ impl Timer {
     /// Create a new epoll file descriptor and add the timer to its interests
     fn create_epollfd(timer_fd: &OwnedFd) -> Result<OwnedFd> {
         // SAFETY: epoll_create1 returned a new, valid descriptor on success.
-        let epoll_fd = unsafe { OwnedFd::from_raw_fd(epoll_create1(0)?) };
+        let epoll_fd = unsafe { OwnedFd::from_raw_fd(epoll_create1(libc::EPOLL_CLOEXEC)?) };
 
         // event to pull
         let mut event = libc::epoll_event {
@@ -270,4 +270,21 @@ pub unsafe fn epoll_wait(
 pub unsafe fn read(timer_fd: i32, bufptr: *mut libc::c_void, count: libc::size_t) -> Result<()> {
     check_err(libc::read(timer_fd, bufptr, count))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timer_descriptors_are_close_on_exec() {
+        let timer = Timer::set_timerfd(Duration::from_secs(1)).unwrap();
+        let epoll = Timer::create_epollfd(&timer).unwrap();
+        for fd in [&timer, &epoll] {
+            // SAFETY: Both descriptors remain open and F_GETFD takes no argument.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0);
+            assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        }
+    }
 }
