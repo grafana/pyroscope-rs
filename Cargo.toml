@@ -16,7 +16,7 @@ autobins = false
 autoexamples = true
 autotests = true
 autobenches = true
-rust-version = "1.66"
+rust-version = "1.95"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -42,7 +42,6 @@ nix = { version = "0.31", default-features = false, features = ["signal", "fs"],
 spin = { version = "0.12", optional = true }
 tempfile = { version = "3.1", optional = true }
 findshlibs = { version = "0.10", optional = true }
-smallvec = { version = "1.7", optional = true }
 framehop = { version = "0.16", optional = true }
 memmap2 = { version = "0.9", optional = true }
 object = { version = "0.41.0", optional = true }
@@ -89,7 +88,6 @@ backend-pprof-rs = [
     "dep:spin",
     "dep:tempfile",
     "dep:findshlibs",
-    "dep:smallvec",
     "dep:framehop",
     "dep:memmap2",
     "dep:object",

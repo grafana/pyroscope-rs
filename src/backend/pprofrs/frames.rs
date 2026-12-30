@@ -5,7 +5,6 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use smallvec::SmallVec;
 use symbolic_demangle::demangle;
 
 use crate::backend::pprofrs::backtrace::{Frame, Trace, TraceImpl};
@@ -18,7 +17,8 @@ fn resolve_in_perfmap(_ip: usize) -> Option<Symbol> {
 
 #[derive(Clone)]
 pub struct UnresolvedFrames {
-    pub frames: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]>,
+    frames: [<TraceImpl as Trace>::Frame; MAX_DEPTH],
+    depth: usize,
     pub thread_name: [u8; MAX_THREAD_NAME],
     pub thread_name_length: usize,
     pub thread_id: u64,
@@ -27,47 +27,50 @@ pub struct UnresolvedFrames {
 
 impl Default for UnresolvedFrames {
     fn default() -> Self {
-        let frames = SmallVec::with_capacity(MAX_DEPTH);
-        Self {
-            frames,
-            thread_name: [0; MAX_THREAD_NAME],
-            thread_name_length: 0,
-            thread_id: 0,
-            sample_timestamp: SystemTime::now(),
-        }
+        Self::new(&[], 0, SystemTime::now())
     }
 }
 
 impl Debug for UnresolvedFrames {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        self.frames.fmt(f)
+        self.frames().fmt(f)
     }
 }
 
 impl UnresolvedFrames {
-    pub fn new(
-        frames: SmallVec<[<TraceImpl as Trace>::Frame; MAX_DEPTH]>,
-        tn: &[u8],
-        thread_id: u64,
-        sample_timestamp: SystemTime,
-    ) -> Self {
+    pub fn new(tn: &[u8], thread_id: u64, sample_timestamp: SystemTime) -> Self {
         let thread_name_length = tn.len();
         let mut thread_name = [0; MAX_THREAD_NAME];
         thread_name[0..thread_name_length].clone_from_slice(tn);
 
         Self {
-            frames,
+            frames: [Default::default(); MAX_DEPTH],
+            depth: 0,
             thread_name,
             thread_name_length,
             thread_id,
             sample_timestamp,
         }
     }
+
+    fn frames(&self) -> &[<TraceImpl as Trace>::Frame] {
+        &self.frames[..self.depth]
+    }
+
+    // Return whether the unwinder should continue.
+    pub(super) fn push(&mut self, frame: &<TraceImpl as Trace>::Frame) -> bool {
+        if self.depth == MAX_DEPTH {
+            return false;
+        }
+        self.frames[self.depth] = *frame;
+        self.depth += 1;
+        self.depth < MAX_DEPTH
+    }
 }
 
 impl PartialEq for UnresolvedFrames {
     fn eq(&self, other: &Self) -> bool {
-        let (frames1, frames2) = (&self.frames, &other.frames);
+        let (frames1, frames2) = (self.frames(), other.frames());
         if self.thread_id != other.thread_id || frames1.len() != frames2.len() {
             false
         } else {
@@ -81,7 +84,7 @@ impl Eq for UnresolvedFrames {}
 
 impl Hash for UnresolvedFrames {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.frames
+        self.frames()
             .iter()
             .for_each(|frame| frame.symbol_address().hash(state));
         self.thread_id.hash(state);
@@ -159,7 +162,7 @@ impl From<UnresolvedFrames> for Frames {
     fn from(frames: UnresolvedFrames) -> Self {
         let mut fs = Vec::new();
 
-        let mut frame_iter = frames.frames.iter();
+        let mut frame_iter = frames.frames().iter();
 
         while let Some(frame) = frame_iter.next() {
             let mut symbols: Vec<Symbol> = Vec::new();
@@ -222,6 +225,39 @@ impl Debug for Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_stops_at_max_depth() {
+        use crate::backend::pprofrs::backtrace::framehop_unwinder::Frame;
+
+        let mut sample = UnresolvedFrames::default();
+        assert!(sample.frames().is_empty());
+        for ip in 1..=MAX_DEPTH {
+            assert_eq!(sample.push(&Frame { ip }), ip < MAX_DEPTH);
+            assert_eq!(sample.frames().len(), ip);
+        }
+        assert!(!sample.push(&Frame { ip: 0 }));
+        assert!(sample
+            .frames()
+            .iter()
+            .map(|frame| frame.ip)
+            .eq(1..=MAX_DEPTH));
+    }
+
+    #[test]
+    fn unused_frames_do_not_affect_sample_identity() {
+        use std::hash::DefaultHasher;
+
+        let sample = UnresolvedFrames::default();
+        let mut other = sample.clone();
+        other.frames[0].ip = unused_frames_do_not_affect_sample_identity as *const () as usize;
+        assert_eq!(sample, other);
+        let mut a = DefaultHasher::new();
+        let mut b = DefaultHasher::new();
+        sample.hash(&mut a);
+        other.hash(&mut b);
+        assert_eq!(a.finish(), b.finish());
+    }
 
     #[test]
     fn demangle_rust() {
