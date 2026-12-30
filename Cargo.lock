@@ -755,7 +755,7 @@ dependencies = [
  "httparse",
  "itoa",
  "pin-project-lite",
- "smallvec 1.16.5",
+ "smallvec",
  "tokio",
  "want",
 ]
@@ -852,7 +852,7 @@ dependencies = [
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
- "smallvec 1.16.5",
+ "smallvec",
  "zerovec",
 ]
 
@@ -905,7 +905,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
 dependencies = [
  "idna_adapter",
- "smallvec 1.16.5",
+ "smallvec",
  "utf8_iter",
 ]
 
@@ -1570,7 +1570,6 @@ dependencies = [
  "rustfs-mimalloc-profiling",
  "ruzstd",
  "serde_json",
- "smallvec 2.0.0",
  "spin",
  "symbolic-demangle",
  "tempfile",
@@ -2060,12 +2059,6 @@ name = "smallvec"
 version = "1.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
-
-[[package]]
-name = "smallvec"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 
 [[package]]
 name = "socket2"

@@ -4,8 +4,6 @@
 //!
 //! ## Add the Pyroscope Library and the pprof-rs backend to Cargo.toml
 //!
-//! Enabling `backend-pprof-rs` requires Rust 1.100 or later.
-//!
 //! ```toml
 //! [dependencies]
 //! pyroscope = { version = "2.0.0", features = ["backend-pprof-rs"] }

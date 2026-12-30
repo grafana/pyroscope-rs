@@ -36,11 +36,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
         with:
-          toolchain: "1.100"
+          toolchain: 1.95
           components: clippy
-
-      - name: Check backend-pprof-rs on its minimum Rust version (1.100)
-        run: cargo check --locked --lib --no-default-features --features backend-pprof-rs
 
       - name: Run clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- --deny warnings
@@ -55,7 +52,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
         with:
-          toolchain: "1.100"
+          toolchain: 1.95
 
       - name: Run doc tests
         run: cargo test --doc --locked --all-features
@@ -70,7 +67,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
         with:
-          toolchain: "1.100"
+          toolchain: 1.95
 
       - name: Run cargo doc
         env:
@@ -149,9 +146,9 @@ jobs:
             runner: ${{ github.repository_owner == 'grafana' && 'ubuntu-arm64-large' || 'ubuntu-24.04-arm' }}
         libc:
           - name: glibc
-            base_image: "rust:1.100-trixie"
+            base_image: "rust:1.95-trixie"
           - name: musl
-            base_image: "rust:1.100-alpine3.22"
+            base_image: "rust:1.95-alpine3.22"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
