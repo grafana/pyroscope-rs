@@ -1,5 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
+use mimalloc_profiling::MimallocConfig;
 use pyroscope::{
     backend::{
         mimalloc::{mimalloc_backend, MimallocBackendConfig},
@@ -7,7 +8,6 @@ use pyroscope::{
     },
     pyroscope::PyroscopeAgentBuilder,
 };
-use rustfs_mimalloc_profiling::MimallocConfig;
 
 const RETAINED_SIZE: usize = 2 * 1024 * 1024;
 

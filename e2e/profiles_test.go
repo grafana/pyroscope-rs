@@ -280,11 +280,11 @@ func sampleHasMarker(sample *profile.Sample, marker string) bool {
 func applicationFrames(p *profile.Profile) error {
 	for _, f := range p.Function {
 		owner := strings.TrimPrefix(f.Name, "<")
-		if strings.HasPrefix(owner, "rustfs_mimalloc_profiling::profiler::") ||
-			strings.HasPrefix(owner, "rustfs_mimalloc_profiling::memory_pprof::") ||
+		if strings.HasPrefix(owner, "mimalloc_profiling::profiler::") ||
+			strings.HasPrefix(owner, "mimalloc_profiling::memory_pprof::") ||
 			strings.HasPrefix(owner, "backtrace::") ||
-			strings.Contains(f.Name, "rustfs_mimalloc_profiling::profiler::SamplerState>") ||
-			strings.Contains(f.Name, "rustfs_mimalloc_profiling::profiler::RegisteredTlsSampleBuffer>") {
+			strings.Contains(f.Name, "mimalloc_profiling::profiler::SamplerState>") ||
+			strings.Contains(f.Name, "mimalloc_profiling::profiler::RegisteredTlsSampleBuffer>") {
 			return fmt.Errorf("unexpected profiler frame %q", f.Name)
 		}
 	}
