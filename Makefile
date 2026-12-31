@@ -20,11 +20,7 @@ mimalloc/test:
 
 .PHONY: mimalloc/test/server
 mimalloc/test/server:
-	go -C e2e test -count=1 -v -timeout=25m -skip '^TestProfileTimestamps$$' ./...
-
-.PHONY: timestamps/test/server
-timestamps/test/server:
-	go -C e2e test -count=1 -v -timeout=10m -run '^TestProfileTimestamps$$' ./...
+	go -C e2e test -count=1 -v -timeout=25m ./...
 
 .PHONY: test
 test: pprofrs/test mimalloc/test lib/test
