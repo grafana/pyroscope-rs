@@ -3,7 +3,7 @@
 /// Either schedules another wake-up, or asks
 /// the timer thread to terminate.
 #[derive(Debug, Clone, Copy)]
-pub enum TimerSignal {
+pub(crate) enum TimerSignal {
     // Thread termination was requested.
     Terminate,
     // Take the next snapshot using the `Backend` now.
@@ -21,18 +21,21 @@ impl std::fmt::Display for TimerSignal {
 
 // Possibly: ios, netbsd, openbsd, freebsd
 #[cfg(target_os = "macos")]
-pub mod kqueue;
+mod kqueue;
 
 #[cfg(target_os = "macos")]
-pub use kqueue::Timer;
+pub(crate) use kqueue::Timer;
 
 // Possibly: android
 #[cfg(target_os = "linux")]
-pub mod epoll;
+mod epoll;
 #[cfg(target_os = "linux")]
-pub use epoll::Timer;
+pub(crate) use epoll::Timer;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub mod sleep;
+mod sleep;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub use sleep::Timer;
+pub(crate) use sleep::Timer;
+
+#[cfg(test)]
+mod tests;

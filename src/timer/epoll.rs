@@ -26,18 +26,18 @@ const LOG_TAG: &str = "Pyroscope::Timer";
 /// The Timer thread will be joined when all Senders are dropped.
 
 #[derive(Debug)]
-pub struct Timer {
+pub(crate) struct Timer {
     /// A vector to store listeners
     txs: Arc<Mutex<Vec<Sender<TimerSignal>>>>,
 
     /// Thread handle
-    pub handle: Option<JoinHandle<Result<()>>>,
+    pub(crate) handle: Option<JoinHandle<Result<()>>>,
 }
 
 impl Timer {
     /// Initialize Timer and run a thread to send events to attached listeners
     /// once per `interval`, which is at least one second
-    pub fn initialize(interval: Duration) -> Result<Self> {
+    pub(crate) fn initialize(interval: Duration) -> Result<Self> {
         log::info!(target: LOG_TAG, "Initializing Timer");
 
         let cycle = interval.max(Duration::from_secs(1));
@@ -103,8 +103,7 @@ impl Timer {
         // Non-blocking file descriptor
         let clock_flags = libc::TFD_NONBLOCK | libc::TFD_CLOEXEC;
 
-        // SAFETY: timerfd_create returned a new, valid descriptor on success.
-        let tfd = unsafe { OwnedFd::from_raw_fd(timerfd_create(clockid, clock_flags)?) };
+        let tfd = timerfd_create(clockid, clock_flags)?;
 
         let first_fire = random_initial_delay(cycle);
 
@@ -144,8 +143,7 @@ impl Timer {
 
     /// Create a new epoll file descriptor and add the timer to its interests
     fn create_epollfd(timer_fd: &OwnedFd) -> Result<OwnedFd> {
-        // SAFETY: epoll_create1 returned a new, valid descriptor on success.
-        let epoll_fd = unsafe { OwnedFd::from_raw_fd(epoll_create1(libc::EPOLL_CLOEXEC)?) };
+        let epoll_fd = epoll_create1(libc::EPOLL_CLOEXEC)?;
 
         // event to pull
         let mut event = libc::epoll_event {
@@ -189,7 +187,7 @@ impl Timer {
     /// Attach an mpsc::Sender to Timer
     ///
     /// Timer will dispatch an event to all attached senders once per interval
-    pub fn attach_listener(&mut self, tx: Sender<TimerSignal>) -> Result<()> {
+    pub(crate) fn attach_listener(&mut self, tx: Sender<TimerSignal>) -> Result<()> {
         // Push Sender to a Vector of Sender(s)
         let txs = Arc::clone(&self.txs);
         txs.lock()?.push(tx);
@@ -198,7 +196,7 @@ impl Timer {
     }
 
     /// Clear the listeners (txs) from Timer. This will shutdown the Timer thread
-    pub fn drop_listeners(&mut self) -> Result<()> {
+    pub(crate) fn drop_listeners(&mut self) -> Result<()> {
         let txs = Arc::clone(&self.txs);
         txs.lock()?.clear();
 
@@ -214,12 +212,14 @@ impl Timer {
 // from libc)
 
 // libc::timerfd wrapper
-pub fn timerfd_create(clockid: libc::clockid_t, clock_flags: libc::c_int) -> Result<i32> {
-    check_err(unsafe { libc::timerfd_create(clockid, clock_flags) })
+fn timerfd_create(clockid: libc::clockid_t, clock_flags: libc::c_int) -> Result<OwnedFd> {
+    let fd = check_err(unsafe { libc::timerfd_create(clockid, clock_flags) })?;
+    // SAFETY: timerfd_create returned a new, valid descriptor on success.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// libc::timerfd_settime wrapper
-pub fn timerfd_settime(
+fn timerfd_settime(
     timer_fd: i32,
     set_flags: libc::c_int,
     new_value: &mut libc::itimerspec,
@@ -230,12 +230,14 @@ pub fn timerfd_settime(
 }
 
 /// libc::epoll_create1 wrapper
-pub fn epoll_create1(epoll_flags: libc::c_int) -> Result<i32> {
-    check_err(unsafe { libc::epoll_create1(epoll_flags) })
+fn epoll_create1(epoll_flags: libc::c_int) -> Result<OwnedFd> {
+    let fd = check_err(unsafe { libc::epoll_create1(epoll_flags) })?;
+    // SAFETY: epoll_create1 returned a new, valid descriptor on success.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// libc::epoll_ctl wrapper
-pub fn epoll_ctl(
+fn epoll_ctl(
     epoll_fd: i32,
     epoll_flags: libc::c_int,
     timer_fd: i32,
@@ -249,7 +251,7 @@ pub fn epoll_ctl(
 ///
 /// # Safety
 /// This function is a wrapper for libc::epoll_wait.
-pub unsafe fn epoll_wait(
+unsafe fn epoll_wait(
     epoll_fd: i32,
     events: *mut libc::epoll_event,
     maxevents: libc::c_int,
@@ -263,7 +265,7 @@ pub unsafe fn epoll_wait(
 ///
 /// # Safety
 /// This function is a wrapper for libc::read.
-pub unsafe fn read(timer_fd: i32, bufptr: *mut libc::c_void, count: libc::size_t) -> Result<()> {
+unsafe fn read(timer_fd: i32, bufptr: *mut libc::c_void, count: libc::size_t) -> Result<()> {
     check_err(libc::read(timer_fd, bufptr, count))?;
     Ok(())
 }
@@ -271,6 +273,7 @@ pub unsafe fn read(timer_fd: i32, bufptr: *mut libc::c_void, count: libc::size_t
 #[cfg(test)]
 mod tests {
     use super::*;
+    use claims::assert_ok;
 
     #[test]
     fn timer_descriptors_are_close_on_exec() {
@@ -282,5 +285,88 @@ mod tests {
             assert!(flags >= 0);
             assert_ne!(flags & libc::FD_CLOEXEC, 0);
         }
+    }
+
+    #[test]
+    fn test_timerfd_create() {
+        let timer_fd = timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK).unwrap();
+        assert!(timer_fd.as_raw_fd() >= 0);
+    }
+
+    #[test]
+    fn test_timerfd_settime() {
+        let mut new_value = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 10,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+        };
+
+        let mut old_value = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+        };
+
+        let timer_fd = timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK).unwrap();
+        assert_ok!(timerfd_settime(
+            timer_fd.as_raw_fd(),
+            libc::TFD_TIMER_ABSTIME,
+            &mut new_value,
+            &mut old_value,
+        ));
+    }
+
+    #[test]
+    fn test_epoll_create1() {
+        let epoll_fd = epoll_create1(0).unwrap();
+        assert!(epoll_fd.as_raw_fd() >= 0);
+    }
+
+    #[test]
+    fn test_epoll_ctl() {
+        let mut event = libc::epoll_event {
+            events: libc::EPOLLIN as u32,
+            u64: 1,
+        };
+
+        let epoll_fd = epoll_create1(0).unwrap();
+        let timer_fd = timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK).unwrap();
+        assert_ok!(epoll_ctl(
+            epoll_fd.as_raw_fd(),
+            libc::EPOLL_CTL_ADD,
+            timer_fd.as_raw_fd(),
+            &mut event
+        ));
+    }
+
+    #[test]
+    fn test_epoll_wait() {
+        let mut event = libc::epoll_event {
+            events: libc::EPOLLIN as u32,
+            u64: 1,
+        };
+
+        let epoll_fd = epoll_create1(0).unwrap();
+        let timer_fd = timerfd_create(libc::CLOCK_REALTIME, libc::TFD_NONBLOCK).unwrap();
+        epoll_ctl(
+            epoll_fd.as_raw_fd(),
+            libc::EPOLL_CTL_ADD,
+            timer_fd.as_raw_fd(),
+            &mut event,
+        )
+        .unwrap();
+
+        // SAFETY: event has storage for the one event requested.
+        assert_ok!(unsafe { epoll_wait(epoll_fd.as_raw_fd(), &mut event, 1, 1) });
     }
 }

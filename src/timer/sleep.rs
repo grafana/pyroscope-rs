@@ -22,18 +22,18 @@ const LOG_TAG: &str = "Pyroscope::Timer";
 /// The Timer thread will be joined when all Senders are dropped.
 
 #[derive(Debug, Default)]
-pub struct Timer {
+pub(crate) struct Timer {
     /// A vector to store listeners (mpsc::Sender)
     txs: Arc<Mutex<Vec<Sender<TimerSignal>>>>,
 
     /// Thread handle
-    pub handle: Option<JoinHandle<Result<()>>>,
+    pub(crate) handle: Option<JoinHandle<Result<()>>>,
 }
 
 impl Timer {
     /// Initialize Timer and run a thread to send events to attached listeners
     /// once per `interval`, which is at least one second
-    pub fn initialize(interval: Duration) -> Result<Self> {
+    pub(crate) fn initialize(interval: Duration) -> Result<Self> {
         log::info!(target: LOG_TAG, "Initializing Timer");
 
         let cycle = interval.max(Duration::from_secs(1));
@@ -92,7 +92,7 @@ impl Timer {
     /// Attach an mpsc::Sender to Timer
     ///
     /// Timer will dispatch an event to all attached senders once per interval
-    pub fn attach_listener(&mut self, tx: Sender<TimerSignal>) -> Result<()> {
+    pub(crate) fn attach_listener(&mut self, tx: Sender<TimerSignal>) -> Result<()> {
         // Push Sender to a Vector of Sender(s)
         let txs = Arc::clone(&self.txs);
         txs.lock()?.push(tx);
@@ -101,7 +101,7 @@ impl Timer {
     }
 
     /// Clear the listeners (txs) from Timer. This will shutdown the Timer thread
-    pub fn drop_listeners(&mut self) -> Result<()> {
+    pub(crate) fn drop_listeners(&mut self) -> Result<()> {
         let txs = Arc::clone(&self.txs);
         txs.lock()?.clear();
 
