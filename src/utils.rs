@@ -69,10 +69,36 @@ pub(crate) fn unix_nanos(time: SystemTime) -> u64 {
         .as_nanos() as u64
 }
 
-/// The same moment on the wall clock and on the monotonic clock
+// Instant can pause during system sleep. Use a clock that also counts
+// suspended time so a resume does not look like a forward wall-clock step.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn continuous_time() -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    #[cfg(target_os = "macos")]
+    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+
+    let mut time = std::mem::MaybeUninit::uninit();
+    // SAFETY: clock_gettime writes a complete timespec on success.
+    let time = unsafe {
+        if libc::clock_gettime(CLOCK, time.as_mut_ptr()) != 0 {
+            return None;
+        }
+        time.assume_init()
+    };
+    Some(Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn continuous_time() -> Option<Duration> {
+    None
+}
+
+/// Wall and monotonic clock readings at a collection boundary.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Moment {
     pub(crate) wall: SystemTime,
+    continuous: Option<Duration>,
     monotonic: Instant,
 }
 
@@ -80,6 +106,7 @@ impl Moment {
     pub(crate) fn now() -> Self {
         Self {
             wall: SystemTime::now(),
+            continuous: continuous_time(),
             monotonic: Instant::now(),
         }
     }
@@ -90,16 +117,26 @@ impl Moment {
     /// the wall clock was set in between, the start is derived from the
     /// monotonic clock instead: the interval keeps its real duration.
     pub(crate) fn interval_start(&self, start: &Moment) -> SystemTime {
-        // Well above the slewing by NTP within an upload interval.
-        const CLOCK_STEP: Duration = Duration::from_secs(1);
-
-        let duration = self.monotonic.saturating_duration_since(start.monotonic);
-        let measured = self.wall.checked_sub(duration).unwrap_or(UNIX_EPOCH);
+        // Use the same clock at both ends, even if one clock read failed.
+        let duration = self
+            .continuous
+            .zip(start.continuous)
+            .and_then(|(end, start)| end.checked_sub(start))
+            .filter(|elapsed| !elapsed.is_zero())
+            .unwrap_or_else(|| self.monotonic.saturating_duration_since(start.monotonic));
+        // Allow 1 ms of drift per second for long custom upload intervals.
+        let tolerance = Duration::from_secs(1).max(duration / 1000);
+        // A profile shorter than one tick of both clocks still needs a
+        // positive duration in the nanosecond-resolution pprof format.
+        let measured = self
+            .wall
+            .checked_sub(duration.max(Duration::from_nanos(1)))
+            .unwrap_or(UNIX_EPOCH);
         let difference = match measured.duration_since(start.wall) {
             Ok(difference) => difference,
             Err(error) => error.duration(),
         };
-        if start.wall <= self.wall && difference < CLOCK_STEP {
+        if start.wall < self.wall && difference < tolerance {
             start.wall
         } else {
             measured
@@ -142,10 +179,12 @@ mod time_tests {
         let duration = Duration::from_secs(10);
         let start = Moment {
             wall: UNIX_EPOCH + Duration::new(1_644_194_479, 123_456_789),
+            continuous: None,
             monotonic: Instant::now(),
         };
         let end = |wall: SystemTime| Moment {
             wall,
+            continuous: None,
             monotonic: start.monotonic + duration,
         };
         let hour = Duration::from_secs(3600);
@@ -166,9 +205,58 @@ mod time_tests {
         let short = Duration::from_millis(100);
         let end = Moment {
             wall: start.wall - Duration::from_millis(400),
+            continuous: None,
             monotonic: start.monotonic + short,
         };
         assert_eq!(end.interval_start(&start), end.wall - short);
+    }
+
+    #[test]
+    fn short_interval_within_one_wall_clock_tick() {
+        let start = Moment::now();
+        assert_eq!(
+            start.interval_start(&start),
+            start.wall - Duration::from_nanos(1)
+        );
+
+        let elapsed = Duration::from_millis(2);
+        let end = Moment {
+            wall: start.wall,
+            continuous: None,
+            monotonic: start.monotonic + elapsed,
+        };
+        assert_eq!(end.interval_start(&start), end.wall - elapsed);
+    }
+
+    #[test]
+    fn gradual_drift_over_a_long_interval_keeps_the_previous_boundary() {
+        let start = Moment::now();
+        let elapsed = Duration::from_secs(3600);
+        let drift = Duration::from_millis(1800);
+        for wall in [start.wall + elapsed + drift, start.wall + elapsed - drift] {
+            let end = Moment {
+                wall,
+                continuous: None,
+                monotonic: start.monotonic + elapsed,
+            };
+            assert_eq!(end.interval_start(&start), start.wall);
+        }
+    }
+
+    #[test]
+    fn suspend_does_not_move_the_start_of_a_profile() {
+        let start = Moment {
+            continuous: Some(Duration::from_secs(100)),
+            ..Moment::now()
+        };
+        let awake = Duration::from_secs(10);
+        let elapsed = awake + Duration::from_secs(60);
+        let end = Moment {
+            wall: start.wall + elapsed,
+            continuous: Some(start.continuous.unwrap() + elapsed),
+            monotonic: start.monotonic + awake,
+        };
+        assert_eq!(end.interval_start(&start), start.wall);
     }
 
     #[test]
