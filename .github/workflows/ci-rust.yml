@@ -103,7 +103,7 @@ jobs:
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
-          go test -count=1 -timeout=2m -skip '^(TestMimallocServer|TestProfileTimestamps)$' ./...
+          go test -count=1 -timeout=2m -skip '^TestMimallocServer$' ./...
 
       - name: Audit Go test dependencies
         working-directory: e2e
@@ -132,36 +132,6 @@ jobs:
           path: target/mimalloc-server-e2e
           if-no-files-found: warn
           retention-days: 7
-
-  profile-timestamps:
-    name: profile timestamps survive compaction
-    runs-on: ${{ github.repository_owner == 'grafana' && 'ubuntu-x64-small' || 'ubuntu-latest' }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
-        with:
-          toolchain: 1.95
-          components: clippy, rustfmt
-
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: stable
-          cache: false
-
-      - name: Check isolated Rust fixture
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: |
-          manifest="e2e/fixtures/timestamps/Cargo.toml"
-          cargo fmt --manifest-path "$manifest" --check
-          cargo clippy --locked --manifest-path "$manifest" --all-targets -- --deny warnings
-
-      - name: Verify profile timestamps through ingestion, compaction and query
-        run: make timestamps/test/server
 
   test:
     name: cargo test (${{ matrix.arch.name }}, ${{ matrix.libc.name }})

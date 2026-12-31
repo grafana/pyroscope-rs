@@ -62,36 +62,7 @@ func testMimallocServer(t *testing.T, provider string) {
 	if err := os.WriteFile(filepath.Join(artifacts, "server.env"), []byte(metadata), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	service := fmt.Sprintf("pyroscope-mimalloc-%s-e2e-%d-%d", provider, os.Getpid(), time.Now().UnixNano())
-	url := startPyroscope(t, ctx, root, "mimalloc-"+provider, image, artifacts)
-	log, err := os.Create(filepath.Join(artifacts, "test.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer log.Close()
-	args := []string{"test", "--locked", "--manifest-path",
-		filepath.Join(root, "e2e", "fixtures", provider, "Cargo.toml"),
-		"--test", "mimalloc_server", "--", "--ignored", "--exact", "fixture::upload_mimalloc_fixture", "--nocapture"}
-	command := commandContext(ctx, "cargo", args...)
-	command.Dir = root
-	command.Env = append(os.Environ(), "PYROSCOPE_TEST_URL="+url,
-		"PYROSCOPE_TEST_SERVICE="+service, "PYROSCOPE_TEST_ARTIFACT_DIR="+artifacts)
-	if _, configured := os.LookupEnv("CARGO_TARGET_DIR"); !configured {
-		command.Env = append(command.Env, "CARGO_TARGET_DIR="+filepath.Join(root, "target"))
-	}
-	command.Stdout = io.MultiWriter(os.Stdout, log)
-	command.Stderr = command.Stdout
-	if err := command.Run(); err != nil {
-		t.Fatalf("Rust upload fixture: %v; see test.log and server.log", err)
-	}
-	verifyMimallocProfiles(t, ctx, url, service, artifacts)
-}
-
-// startPyroscope runs a server in v2 mode until the end of the test, saves its
-// log to the artifacts directory and returns its URL.
-func startPyroscope(t *testing.T, ctx context.Context, root, name, image, artifacts string) string {
-	t.Helper()
-	container := fmt.Sprintf("pyroscope-%s-e2e-%d-%d", name, os.Getpid(), time.Now().UnixNano())
+	container := fmt.Sprintf("pyroscope-mimalloc-%s-e2e-%d-%d", provider, os.Getpid(), time.Now().UnixNano())
 	started := false
 	// Register before starting Docker so a partially failed start is cleaned up.
 	t.Cleanup(func() {
@@ -142,7 +113,27 @@ func startPyroscope(t *testing.T, ctx context.Context, root, name, image, artifa
 		case <-time.After(time.Second):
 		}
 	}
-	return url
+	log, err := os.Create(filepath.Join(artifacts, "test.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	args := []string{"test", "--locked", "--manifest-path",
+		filepath.Join(root, "e2e", "fixtures", provider, "Cargo.toml"),
+		"--test", "mimalloc_server", "--", "--ignored", "--exact", "fixture::upload_mimalloc_fixture", "--nocapture"}
+	command := commandContext(ctx, "cargo", args...)
+	command.Dir = root
+	command.Env = append(os.Environ(), "PYROSCOPE_TEST_URL="+url,
+		"PYROSCOPE_TEST_SERVICE="+container, "PYROSCOPE_TEST_ARTIFACT_DIR="+artifacts)
+	if _, configured := os.LookupEnv("CARGO_TARGET_DIR"); !configured {
+		command.Env = append(command.Env, "CARGO_TARGET_DIR="+filepath.Join(root, "target"))
+	}
+	command.Stdout = io.MultiWriter(os.Stdout, log)
+	command.Stderr = command.Stdout
+	if err := command.Run(); err != nil {
+		t.Fatalf("Rust upload fixture: %v; see test.log and server.log", err)
+	}
+	verifyMimallocProfiles(t, ctx, url, container, artifacts)
 }
 
 // Log collection must not consume the timeout needed to remove the container.
