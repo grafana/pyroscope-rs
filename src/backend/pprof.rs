@@ -160,16 +160,13 @@ impl From<StackBufferWrapper> for StackBuffer {
 impl From<(crate::backend::pprofrs::Report, &BackendConfig)> for StackBufferWrapper {
     fn from(arg: (crate::backend::pprofrs::Report, &BackendConfig)) -> Self {
         let (report, config) = arg;
-        let buffer_data: HashMap<StackTrace, usize> = report
-            .data
-            .iter()
-            .map(|(key, value)| {
-                (
-                    Into::<StackTraceWrapper>::into((key.to_owned(), config)).into(),
-                    value.to_owned() as usize,
-                )
-            })
-            .collect();
+        let mut buffer_data = HashMap::with_capacity(report.data.len());
+        for (frames, count) in report.data {
+            let stack_trace = Into::<StackTraceWrapper>::into((frames, config)).into();
+            // Distinct Frames can convert to the same StackTrace, e.g. when only
+            // sample_timestamp differs.
+            *buffer_data.entry(stack_trace).or_insert(0) += count as usize;
+        }
         StackBufferWrapper(StackBuffer::new(buffer_data))
     }
 }
@@ -236,5 +233,36 @@ impl From<crate::backend::pprofrs::Symbol> for StackFrameWrapper {
             None,
             symbol.lineno,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::pprofrs::{Frames, Symbol};
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn stack_buffer_sums_frames_differing_only_in_timestamp() {
+        let frames = |offset| Frames {
+            frames: vec![vec![Symbol {
+                name: Some(b"foo".to_vec()),
+                lineno: Some(1),
+                filename: None,
+            }]],
+            thread_name: "worker".to_string(),
+            thread_id: 1,
+            sample_timestamp: SystemTime::UNIX_EPOCH + Duration::from_secs(offset),
+        };
+        let report = crate::backend::pprofrs::Report {
+            data: HashMap::from([(frames(1), 10), (frames(2), 5)]),
+        };
+
+        let stack_buffer = Into::<StackBuffer>::into(Into::<StackBufferWrapper>::into((
+            report,
+            &BackendConfig::default(),
+        )));
+
+        assert_eq!(stack_buffer.data.into_values().collect::<Vec<_>>(), [15]);
     }
 }
