@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "pyroscope"
-version = "2.2.0"
+version = "3.0.0"
 dependencies = [
  "aligned-vec",
  "assert_matches",

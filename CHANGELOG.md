@@ -1,5 +1,48 @@
 # Changelog
 
+## [3.0.0](https://github.com/grafana/pyroscope-rs/compare/lib-2.2.0...lib-3.0.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pprof:** replace smallvec with a fixed frame array and set MSRV to 1.95 ([#649](https://github.com/grafana/pyroscope-rs/issues/649))
+
+### Bug Fixes
+
+* **agent:** join the report worker and clean up after errors or panics ([#651](https://github.com/grafana/pyroscope-rs/issues/651)) ([76a8386](https://github.com/grafana/pyroscope-rs/commit/76a8386aa7ec382272e7eed1ba45b0c17e6ad24e))
+* **ci:** refresh e2e fixture lockfiles for pyroscope 2.2.0 ([#641](https://github.com/grafana/pyroscope-rs/issues/641)) ([872c759](https://github.com/grafana/pyroscope-rs/commit/872c759df524f401b6a73a79fb3babd4703c4a69))
+* **deps:** require url 2.5.9 for downstream builds ([#662](https://github.com/grafana/pyroscope-rs/issues/662)) ([dbeb6be](https://github.com/grafana/pyroscope-rs/commit/dbeb6be966f15d70424ece97db6a5ff280a4fb1b))
+* **deps:** update jemalloc_pprof to 0.10 ([#664](https://github.com/grafana/pyroscope-rs/issues/664)) ([5ea72ec](https://github.com/grafana/pyroscope-rs/commit/5ea72ec236bc1aa6c7efcb65637761b35843405d))
+* **deps:** update rust crate framehop to 0.17 ([#638](https://github.com/grafana/pyroscope-rs/issues/638)) ([62386ea](https://github.com/grafana/pyroscope-rs/commit/62386ea83c0b00cae8d8d3c8c000bbec5ad057e6))
+* **pprof:** sum sample counts for stacks differing only in timestamp ([#670](https://github.com/grafana/pyroscope-rs/issues/670)) ([92a9ee6](https://github.com/grafana/pyroscope-rs/commit/92a9ee66bd0225a18efa146eadcfd01a8f0a115e))
+* **session:** report upload failures with bounded response diagnostics ([#659](https://github.com/grafana/pyroscope-rs/issues/659)) ([4d4f897](https://github.com/grafana/pyroscope-rs/commit/4d4f8976592cc2194a0254b39096cd04bbb76bc5))
+* **session:** restrict profile upload redirects to the configured origin ([#658](https://github.com/grafana/pyroscope-rs/issues/658)) ([26019df](https://github.com/grafana/pyroscope-rs/commit/26019df4c5650198c64c6e4f2951d6adc7f878a6))
+* **timer:** own timerfd, epoll and kqueue descriptors ([#657](https://github.com/grafana/pyroscope-rs/issues/657)) ([feb5e8e](https://github.com/grafana/pyroscope-rs/commit/feb5e8e591ee3992403da0b199a89a704e201653))
+
+
+### Performance Improvements
+
+* **mimalloc:** skip diagnostic snapshots when warnings are compiled out ([#652](https://github.com/grafana/pyroscope-rs/issues/652)) ([57a6ffb](https://github.com/grafana/pyroscope-rs/commit/57a6ffbd4fdecf62294e87fa11aed95e1bd1253b))
+* **session:** reduce profile upload allocations and validate upload URLs ([#650](https://github.com/grafana/pyroscope-rs/issues/650)) ([25d2b75](https://github.com/grafana/pyroscope-rs/commit/25d2b754351f2f7b22b4077d1e21319e5cca04d7))
+
+
+### Miscellaneous Chores
+
+* **deps:** refresh serde_json and tokio in fixture lockfiles ([#663](https://github.com/grafana/pyroscope-rs/issues/663)) ([c33c7ab](https://github.com/grafana/pyroscope-rs/commit/c33c7abfb5c2c178a2095ed1cca6eed60bd5b13e))
+* **deps:** upgrade the RustFS fixture allocator to 0.8.2 ([#661](https://github.com/grafana/pyroscope-rs/issues/661)) ([47d7a69](https://github.com/grafana/pyroscope-rs/commit/47d7a6944c4a8acf09e60254350d54158ea97b09))
+* **deps:** upgrade upstream mimalloc to 3.7.3 ([#660](https://github.com/grafana/pyroscope-rs/issues/660)) ([8147f13](https://github.com/grafana/pyroscope-rs/commit/8147f1313fcddbe710d7bbe129c8864dd29f20f1))
+
+
+### Code Refactoring
+
+* **pprof:** replace smallvec with a fixed frame array and set MSRV to 1.95 ([#649](https://github.com/grafana/pyroscope-rs/issues/649)) ([a827cb9](https://github.com/grafana/pyroscope-rs/commit/a827cb9eb260a314d38221d2cfe0020a3ebca1c1))
+* **profiling:** migrate to standalone mimalloc-profiling ([#648](https://github.com/grafana/pyroscope-rs/issues/648)) ([50ed853](https://github.com/grafana/pyroscope-rs/commit/50ed8539ed183b50a519ac46896f53b6be78272f))
+
+
+### Continuous Integration
+
+* run cargo audit on PRs and daily ([#587](https://github.com/grafana/pyroscope-rs/issues/587)) ([c49172f](https://github.com/grafana/pyroscope-rs/commit/c49172f63636690552e29d926d5a100abd52be4d))
+
 ## [2.2.0](https://github.com/grafana/pyroscope-rs/compare/lib-2.1.5...lib-2.2.0) (2026-12-14)
 
 
