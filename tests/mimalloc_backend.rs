@@ -105,7 +105,8 @@ mod tests {
             "pyroscope-rs",
             env!("CARGO_PKG_VERSION"),
         );
-        let session = Session::new(1950, config, batch).unwrap();
+        let now = std::time::SystemTime::now();
+        let session = Session::new(now, now, config, batch).unwrap();
         let manager = SessionManager::new().unwrap();
         manager
             .push(SessionSignal::Session(Box::new(session)))

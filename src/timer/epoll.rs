@@ -1,6 +1,6 @@
 use super::TimerSignal;
 use crate::{
-    utils::{check_err, get_time_range},
+    utils::{check_err, random_initial_delay},
     PyroscopeError, Result,
 };
 
@@ -16,10 +16,11 @@ use std::{
 
 const LOG_TAG: &str = "Pyroscope::Timer";
 
-/// A thread that sends a notification every 10th second
+/// A thread that sends a notification once per interval
 ///
-/// Timer will send an event to attached listeners (mpsc::Sender) every 10th
-/// second (...10, ...20, ...)
+/// Timer will send an event to attached listeners (mpsc::Sender) once per
+/// interval. The first event comes after a random part of the interval, so
+/// processes that start together do not fire together.
 ///
 /// The Timer thread will run continously until all Senders are dropped.
 /// The Timer thread will be joined when all Senders are dropped.
@@ -35,12 +36,11 @@ pub struct Timer {
 
 impl Timer {
     /// Initialize Timer and run a thread to send events to attached listeners
-    /// `interval` is the cadence; snapshots are aligned to and fired once per
-    /// interval window (rounded down to whole seconds)
+    /// once per `interval`, which is at least one second
     pub fn initialize(interval: Duration) -> Result<Self> {
         log::info!(target: LOG_TAG, "Initializing Timer");
 
-        let cycle = Duration::from_secs(interval.as_secs().max(1));
+        let cycle = interval.max(Duration::from_secs(1));
 
         let txs = Arc::new(Mutex::new(Vec::new()));
 
@@ -62,7 +62,7 @@ impl Timer {
                         return Ok::<_, PyroscopeError>(());
                     }
 
-                    // Fire @ 10th sec
+                    // Wait for the next event
                     let res = Timer::epoll_wait(&timer_fd, &epoll_fd);
                     if matches!(&res, Err(PyroscopeError::Io(err)) if err.kind() == std::io::ErrorKind::Interrupted)
                     {
@@ -70,17 +70,14 @@ impl Timer {
                     }
                     res?;
 
-                    // Get the current time range
-                    let from = TimerSignal::NextSnapshot(get_time_range(0, cycle)?.from);
-
-                    log::trace!(target: LOG_TAG, "Timer fired @ {from}");
+                    log::trace!(target: LOG_TAG, "Timer fired");
 
                     // Iterate through Senders
                     txs.lock()?.iter().for_each(|tx| {
                         // Send event to attached Sender
-                        match tx.send(from) {
+                        match tx.send(TimerSignal::NextSnapshot) {
                             Ok(_) => {
-                                log::trace!(target: LOG_TAG, "Sent event to listener @ {:?}", &tx)
+                                log::trace!(target: LOG_TAG, "Sent event to listener @ {:?}", tx)
                             }
                             Err(_e) => {} // There could be a less confusing message, or this
                                           // refactored to avoid a first sender
@@ -101,16 +98,15 @@ impl Timer {
 
     /// create and set a timer file descriptor
     fn set_timerfd(cycle: Duration) -> Result<OwnedFd> {
-        // Set the timer to use the system time.
-        let clockid: libc::clockid_t = libc::CLOCK_REALTIME;
+        // System time changes must not move the upload cycle.
+        let clockid: libc::clockid_t = libc::CLOCK_MONOTONIC;
         // Non-blocking file descriptor
         let clock_flags = libc::TFD_NONBLOCK | libc::TFD_CLOEXEC;
 
         // SAFETY: timerfd_create returned a new, valid descriptor on success.
         let tfd = unsafe { OwnedFd::from_raw_fd(timerfd_create(clockid, clock_flags)?) };
 
-        // Get the next event time
-        let first_fire = get_time_range(0, cycle)?.until;
+        let first_fire = random_initial_delay(cycle);
 
         // new_value sets the Timer
         let mut new_value = libc::itimerspec {
@@ -119,8 +115,8 @@ impl Timer {
                 tv_nsec: cycle.subsec_nanos() as libc::c_long,
             },
             it_value: libc::timespec {
-                tv_sec: first_fire as libc::c_long,
-                tv_nsec: 0,
+                tv_sec: first_fire.as_secs() as libc::c_long,
+                tv_nsec: first_fire.subsec_nanos() as libc::c_long,
             },
         };
 
@@ -136,7 +132,8 @@ impl Timer {
             },
         };
 
-        let set_flags = libc::TFD_TIMER_ABSTIME;
+        // it_value is relative to now
+        let set_flags = 0;
 
         // Set the timer
         timerfd_settime(tfd.as_raw_fd(), set_flags, &mut new_value, &mut old_value)?;
@@ -191,8 +188,7 @@ impl Timer {
 
     /// Attach an mpsc::Sender to Timer
     ///
-    /// Timer will dispatch an event with the timestamp of the current instant,
-    /// every 10th second to all attached senders
+    /// Timer will dispatch an event to all attached senders once per interval
     pub fn attach_listener(&mut self, tx: Sender<TimerSignal>) -> Result<()> {
         // Push Sender to a Vector of Sender(s)
         let txs = Arc::clone(&self.txs);
