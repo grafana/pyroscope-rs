@@ -6,15 +6,15 @@
 pub enum TimerSignal {
     // Thread termination was requested.
     Terminate,
-    // When to take the next snapshot using the `Backend`.
-    NextSnapshot(u64),
+    // Take the next snapshot using the `Backend` now.
+    NextSnapshot,
 }
 
 impl std::fmt::Display for TimerSignal {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Self::Terminate => write!(f, "Terminate"),
-            Self::NextSnapshot(when) => write!(f, "NextSnapshot({when})"),
+            Self::NextSnapshot => write!(f, "NextSnapshot"),
         }
     }
 }

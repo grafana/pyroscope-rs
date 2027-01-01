@@ -1,5 +1,5 @@
 use super::TimerSignal;
-use crate::{utils::get_time_range, Result};
+use crate::{utils::random_initial_delay, Result};
 
 use std::{
     sync::{
@@ -12,10 +12,11 @@ use std::{
 
 const LOG_TAG: &str = "Pyroscope::Timer";
 
-/// A thread that sends a notification every 10th second
+/// A thread that sends a notification once per interval
 ///
-/// Timer will send an event to attached listeners (mpsc::Sender) every 10th
-/// second (...10, ...20, ...)
+/// Timer will send an event to attached listeners (mpsc::Sender) once per
+/// interval. The first event comes after a random part of the interval, so
+/// processes that start together do not fire together.
 ///
 /// The Timer thread will run continously until all Senders are dropped.
 /// The Timer thread will be joined when all Senders are dropped.
@@ -31,12 +32,11 @@ pub struct Timer {
 
 impl Timer {
     /// Initialize Timer and run a thread to send events to attached listeners
-    /// `interval` is the cadence; snapshots are aligned to and fired once per
-    /// interval window (rounded down to whole seconds)
+    /// once per `interval`, which is at least one second
     pub fn initialize(interval: Duration) -> Result<Self> {
         log::info!(target: LOG_TAG, "Initializing Timer");
 
-        let cycle = Duration::from_secs(interval.as_secs().max(1));
+        let cycle = interval.max(Duration::from_secs(1));
 
         let txs = Arc::new(Mutex::new(Vec::new()));
 
@@ -49,11 +49,7 @@ impl Timer {
             let txs = txs.clone();
 
             thread::spawn(move || {
-                // Get remaining time until the next interval boundary
-                let rem = get_time_range(0, cycle)?.rem;
-
-                // Sleep for rem seconds
-                thread::sleep(Duration::from_secs(rem));
+                thread::sleep(random_initial_delay(cycle));
 
                 loop {
                     // Exit thread if there are no listeners
@@ -63,18 +59,15 @@ impl Timer {
                         return Ok(());
                     }
 
-                    // Get current time
-                    let from = TimerSignal::NextSnapshot(get_time_range(0, cycle)?.from);
-
-                    log::trace!(target: LOG_TAG, "Timer fired @ {}", from);
+                    log::trace!(target: LOG_TAG, "Timer fired");
 
                     // Iterate through Senders
                     txs.lock()?.iter().for_each(|tx| {
                         // Send event to attached Sender
                         // Send event to attached Sender
-                        match tx.send(from) {
+                        match tx.send(TimerSignal::NextSnapshot) {
                             Ok(_) => {
-                                log::trace!(target: LOG_TAG, "Sent event to listener @ {:?}", &tx)
+                                log::trace!(target: LOG_TAG, "Sent event to listener @ {:?}", tx)
                             }
                             Err(_e) => {} // There could be a less confusing message, or this
                                           // refactored to avoid a first sender
@@ -87,7 +80,7 @@ impl Timer {
                         }
                     });
 
-                    // Sleep for 10s
+                    // Sleep until the next event
                     thread::sleep(cycle);
                 }
             })
@@ -98,8 +91,7 @@ impl Timer {
 
     /// Attach an mpsc::Sender to Timer
     ///
-    /// Timer will dispatch an event with the timestamp of the current instant,
-    /// every 10th second to all attached senders
+    /// Timer will dispatch an event to all attached senders once per interval
     pub fn attach_listener(&mut self, tx: Sender<TimerSignal>) -> Result<()> {
         // Push Sender to a Vector of Sender(s)
         let txs = Arc::clone(&self.txs);

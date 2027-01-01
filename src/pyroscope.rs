@@ -3,7 +3,7 @@ use std::{
     marker::PhantomData,
     sync::{
         mpsc::{self, Sender},
-        Arc,
+        Arc, Mutex,
     },
     thread::JoinHandle,
     time::Duration,
@@ -14,7 +14,7 @@ use crate::{
     error::Result,
     session::{Session, SessionManager, SessionSignal},
     timer::{Timer, TimerSignal},
-    utils::get_time_range,
+    utils::Moment,
     PyroscopeError,
 };
 
@@ -374,6 +374,7 @@ impl PyroscopeAgentBuilder {
             config,
             timer,
             session_manager,
+            collection_start: Arc::new(Mutex::new(Moment::now())),
             tx: None,
             handle: None,
             _state: PhantomData,
@@ -408,6 +409,8 @@ pub struct PyroscopeAgent<S: PyroscopeAgentState> {
     timer: Timer,
     /// Instance of the SessionManager
     session_manager: SessionManager,
+    /// Start of the time range of the next report
+    collection_start: Arc<Mutex<Moment>>,
     /// Channel sender for the timer thread
     tx: Option<Sender<TimerSignal>>,
     /// Handle to the thread that runs the Pyroscope Agent
@@ -426,6 +429,7 @@ impl<S: PyroscopeAgentState> PyroscopeAgent<S> {
         PyroscopeAgent {
             timer: self.timer,
             session_manager: self.session_manager,
+            collection_start: self.collection_start,
             tx: self.tx,
             handle: self.handle,
             backend: self.backend,
@@ -516,6 +520,15 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
         self.tx = Some(tx);
 
         let config = self.config.clone();
+        // Do not count the time since `build()` or `stop()`, nor its samples:
+        // servers reject profiles that start too long ago.
+        if let Some(backend) = backend.lock()?.as_mut() {
+            if let Err(err) = backend.discard_samples() {
+                log::warn!(target: LOG_TAG, "Failed to discard samples from before the start: {err}");
+            }
+        }
+        let collection_start = Arc::clone(&self.collection_start);
+        *collection_start.lock()? = Moment::now();
 
         // Clone SessionManager Sender
         let stx = self.session_manager.tx.clone();
@@ -525,12 +538,14 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
 
             while let Ok(signal) = rx.recv() {
                 match signal {
-                    TimerSignal::NextSnapshot(until) => {
-                        log::trace!(target: LOG_TAG, "Sending session {until}");
+                    TimerSignal::NextSnapshot => {
+                        log::trace!(target: LOG_TAG, "Sending session");
 
-                        // Generate report from backend
+                        // Generate report from backend. The next report starts
+                        // where this one ends.
+                        let mut backend = backend.lock()?;
+                        let end = Moment::now();
                         let report = backend
-                            .lock()?
                             .as_mut()
                             .ok_or_else(|| {
                                 PyroscopeError::AdHoc(
@@ -538,10 +553,13 @@ impl PyroscopeAgent<PyroscopeAgentReady> {
                                 )
                             })?
                             .report()?;
+                        drop(backend);
+                        let start = std::mem::replace(&mut *collection_start.lock()?, end);
 
                         // Send new Session to SessionManager
                         stx.send(SessionSignal::Session(Box::new(Session::new(
-                            until,
+                            end.interval_start(&start),
+                            end.wall,
                             config.clone(),
                             report,
                         )?)))?
@@ -584,10 +602,9 @@ impl PyroscopeAgent<PyroscopeAgentRunning> {
         let signals = self.tx.take().map_or_else(
             || Err(PyroscopeError::new("Missing profiler worker sender")),
             |sender| {
-                let snapshot = get_time_range(0, self.config.upload_interval)
-                    .and_then(|range| Ok(sender.send(TimerSignal::NextSnapshot(range.until))?));
+                let snapshot = sender.send(TimerSignal::NextSnapshot);
                 let terminate = sender.send(TimerSignal::Terminate);
-                snapshot.and(terminate.map_err(PyroscopeError::from))
+                snapshot.and(terminate).map_err(PyroscopeError::from)
             },
         );
 
